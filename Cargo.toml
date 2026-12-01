@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/cli", "crates/extract-ref", "crates/wasm"]
+exclude = ["native/DemoWriter", "native/src/parser", "native/src/csgoproto"]
 
 [workspace.package]
 version = "1.0.0"

@@ -1,14 +1,32 @@
 # CS2 Demo Upgrade
 
-CS2 Demo Upgrade is a tool that converts older CS2 demos from **1.39.4.8** through **1.41.4.1** to **1.41.5.5** (AG2 update). Note that this is only an attempt for such conversion, and it is not 100% accurate due to being a reverse engineered process, but visually it is mostly acceptable.
+This is the primary standalone demo upgrader for [demoparser](https://github.com/jhohen217/demoparser). The native CLI includes both playback targets and can trim rounds or tick windows. Reconstruction of animation and effects is approximate.
 
 ## Quick start
 
-Download [latest release.](https://github.com/ChetdeJong/cs2-demo-upgrade/releases) Drop demo(s) or folder with demos onto .exe file and it will create *_upgraded.dem file(s) next to original one(s). You can also use it through CLI, see `./cs2-demo-upgrade.exe -h`
+```powershell
+cargo build --release --locked -p cs2-demo-upgrade
+.\target\release\cs2-demo-upgrade.exe match.dem -o upgraded.dem
+.\target\release\cs2-demo-upgrade.exe match.dem --target 14155 -o upgraded-14155.dem
+.\target\release\cs2-demo-upgrade.exe trim match.dem --round 1 --upgrade -o round1.dem
+.\target\release\cs2-demo-upgrade.exe verify round1.dem
+```
 
-The web version is available at https://cs2-demo-upgrade.chetdejong.com/ <br>However it is limited to one demo at the time and slower due being single threaded because of browser limits. The .exe is noticeably faster.
+| Mode | Behavior |
+| --- | --- |
+| Default or `--target 14201` | DemoWriter upgrades protocols 13948–14154 to 14201. Demos recorded on protocol 14155 or later keep their original protocol and bytes. |
+| `--target 14155` | Chet's streaming engine converts its supported legacy protocols to 14155. |
+| `trim` | Select a round with `--round`, a range with `--rounds`, multiple separate clips with `--round-list`, or a tick window with `--ticks`. `--upgrade` uses the 14201 mode. |
+| `--out <dir>` | Use the DemoWriter receipt interface. Add `--no-hash` to omit SHA-256 or `--audit-only` to keep receipts only. |
+| `verify` | Inspect an existing demo. Add `--roundtrip-limit <N>` for DemoWriter's packet roundtrip checks. |
+
+The CLI accepts multiple files or folders and writes `*_upgraded.dem` alongside its inputs by default. Use `-o` for a specific file or batch directory, `-r` to recurse, and `--json` for newline-delimited progress. The 14201 engine always validates its converted data. `--verify` also reads the written file through the structural verifier.
+
+The [upstream web version](https://cs2-demo-upgrade.chetdejong.com/) continues to use the 14155 engine. See [native source provenance](native/README.md) for the embedded DemoWriter build inputs.
 
 # Technical overview
+
+The stages below describe the 14155 streaming engine.
 
 ## CS2 Demo structure
 
