@@ -6,6 +6,10 @@ description = "CS2 demo trimming and protocol 14201 conversion"
 license = "MIT"
 autobins = false
 
+[features]
+default = []
+fixture-tests = []
+
 [dependencies]
 parser = { path = "../src/parser" }
 csgoproto = { path = "../src/csgoproto" }

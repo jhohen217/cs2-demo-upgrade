@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace targets
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Check bench-timings feature
+        run: cargo check --workspace --features bench-timings --locked
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run native DemoWriter unit tests
+        run: cargo test --manifest-path native/DemoWriter/Cargo.toml --lib
+
+      - name: Build release CLI (Windows)
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked -p cs2-demo-upgrade

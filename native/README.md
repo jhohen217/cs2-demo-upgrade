@@ -1,6 +1,6 @@
 # DemoWriter source
 
-The protocol 14201 engine and round trimmer come from [demoparser at `3c144a99`](https://github.com/jhohen217/demoparser/commit/3c144a99926737befa2d06904cd4701ba0b87019). The original MIT notice is in [LICENSE](LICENSE). The fork CLI combines the code with ChetdeJong's GPL-3.0-or-later engine.
+The protocol 14201 engine and round trimmer come from [demoparser at `de36a3a8`](https://github.com/jhohen217/demoparser/commit/de36a3a87c9d5a2ea22c68ad029030ecb58473f2). The original MIT notice is in [LICENSE](LICENSE). The fork CLI combines the code with ChetdeJong's GPL-3.0-or-later engine.
 
 This source snapshot contains DemoWriter's library, its parser and protobuf dependencies, and the small reference and profiles embedded by its build script. A normal build uses the checked-in protobuf definitions and embeds the bundled CS2 metadata.
 

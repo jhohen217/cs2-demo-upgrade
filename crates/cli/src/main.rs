@@ -84,11 +84,11 @@ struct Cli {
 #[derive(Args)]
 struct ReceiptOptions {
 	/// Write DemoWriter-compatible candidate.dem and upgrade-receipt.json to a directory
-	#[arg(long, conflicts_with_all = ["output", "force", "recursive", "verify", "threads", "verbose", "json"])]
+	#[arg(long, conflicts_with_all = ["output", "force", "recursive", "verify", "json"])]
 	out: Option<PathBuf>,
 
 	/// Parallel batch workers for --out (0 = auto)
-	#[arg(long, requires = "out", default_value_t = 0)]
+	#[arg(long, requires = "out", conflicts_with = "threads", default_value_t = 0)]
 	workers: usize,
 	/// Skip batch items with an existing verified receipt
 	#[arg(long, requires = "out")]
@@ -940,13 +940,16 @@ fn run_receipts(cli: &Cli, out: &Path) -> Result<()> {
 		skip_hash: target.no_hash,
 		timing_mode: target.timing_mode.clone(),
 	};
+	let workers = cli
+		.threads
+		.map_or_else(|| resolve_worker_count(target.workers), std::num::NonZeroUsize::get);
 	if input.is_dir() {
 		let summary = upgrade_batch(
 			input,
 			out,
 			&ctx,
 			&config,
-			resolve_worker_count(target.workers),
+			workers,
 			target.skip_existing,
 		)?;
 		println!(
@@ -960,13 +963,25 @@ fn run_receipts(cli: &Cli, out: &Path) -> Result<()> {
 		if !config.audit_only {
 			ensure_distinct_output(input, &out.join("candidate.dem"))?;
 		}
-		let report = upgrade_single(input, out, &ctx, &config);
+		let report = if cli.threads.is_some() {
+			ThreadPoolBuilder::new()
+				.num_threads(workers)
+				.build()?
+				.install(|| upgrade_single(input, out, &ctx, &config))
+		} else {
+			upgrade_single(input, out, &ctx, &config)
+		};
 		println!(
 			"{} -> {} ({:.2}s)",
 			input.display(),
 			report.status,
 			report.elapsed_total_sec
 		);
+		if cli.verbose
+			&& let Some(stages) = &report.stages
+		{
+			println!("{}", format_current_timings(stages));
+		}
 		if report.status != "OFFLINE_VERIFIED_V1" {
 			bail!("{}", report.error.unwrap_or_else(|| "upgrade failed".to_owned()));
 		}
@@ -1056,6 +1071,10 @@ mod tests {
 		let receipts = Cli::try_parse_from(["tool", "match.dem", "--out", "audit", "--no-hash"]).unwrap();
 		assert_eq!(receipts.receipt.out.as_deref(), Some(Path::new("audit")));
 		assert!(receipts.receipt.no_hash);
+		let receipts_vj = Cli::try_parse_from(["tool", "match.dem", "--out", "audit", "-v", "-j", "4"]).unwrap();
+		assert!(receipts_vj.verbose);
+		assert_eq!(receipts_vj.threads.map(std::num::NonZeroUsize::get), Some(4));
+		assert!(Cli::try_parse_from(["tool", "match.dem", "--out", "audit", "--workers", "2", "-j", "4"]).is_err());
 		assert!(Cli::try_parse_from(["tool", "match.dem", "--no-hash"]).is_err());
 		assert!(Cli::try_parse_from(["tool", "match.dem", "--workers", "2"]).is_err());
 		assert!(Cli::try_parse_from(["tool", "match.dem", "-o", "output.dem", "--out", "audit"]).is_err());
