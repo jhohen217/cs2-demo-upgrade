@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Upgrade and trim CS2 demos for protocol 14201 or 14155"
 
+[[bin]]
+name = "VersionUpgrade"
+path = "src/main.rs"
+
 [features]
 bench-timings = ["cs2-demo-upgrade-core/bench-timings"]
 

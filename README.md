@@ -1,15 +1,15 @@
-# CS2 Demo Upgrade
+# CS2 Demo Upgrade (`VersionUpgrade.exe`)
 
-This is the primary standalone demo upgrader for [demoparser](https://github.com/jhohen217/demoparser). The native CLI includes both playback targets and can trim rounds or tick windows. Reconstruction of animation and effects is approximate.
+This is the primary standalone demo upgrader for [demoparser](https://github.com/jhohen217/demoparser). The fork binary is named `VersionUpgrade.exe` to distinguish it from upstream ChetdeJong's `cs2-demo-upgrade.exe`, and it includes both playback targets plus round/tick-window trimming. Reconstruction of animation and effects is approximate.
 
 ## Quick start
 
 ```powershell
 cargo build --release --locked -p cs2-demo-upgrade
-.\target\release\cs2-demo-upgrade.exe match.dem -o upgraded.dem
-.\target\release\cs2-demo-upgrade.exe match.dem --target 14155 -o upgraded-14155.dem
-.\target\release\cs2-demo-upgrade.exe trim match.dem --round 1 --upgrade -o round1.dem
-.\target\release\cs2-demo-upgrade.exe verify round1.dem
+.\target\release\VersionUpgrade.exe match.dem -o upgraded.dem
+.\target\release\VersionUpgrade.exe match.dem --target 14155 -o upgraded-14155.dem
+.\target\release\VersionUpgrade.exe trim match.dem --round 1 --upgrade -o round1.dem
+.\target\release\VersionUpgrade.exe verify round1.dem
 ```
 
 | Mode | Behavior |
