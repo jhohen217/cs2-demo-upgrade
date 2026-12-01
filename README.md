@@ -24,6 +24,24 @@ The CLI accepts multiple files or folders and writes `*_upgraded.dem` alongside 
 
 The [upstream web version](https://cs2-demo-upgrade.chetdejong.com/) continues to use the 14155 engine. See [native source provenance](native/README.md) for the embedded DemoWriter build inputs.
 
+## Performance
+
+Median wall time over three alternating Windows runs on an i9-9900K. Each pair used the same input, target protocol, and thread budget. Times include writing the output. The 14201 runs used 16 threads with receipt hashing disabled. The 14155 runs used 10 threads with the optional verification pass disabled.
+
+| Target | Source demo | Baseline | Fork 1.1.0 |
+| --- | --- | ---: | ---: |
+| 14201 | 13984 | 2.45 s | 2.47 s |
+| 14201 | 14055 | 10.20 s | 10.14 s |
+| 14201 | 14082 | 8.73 s | 8.98 s |
+| 14201 | All three in one batch | 13.52 s | 14.19 s |
+| 14155 | 13984 | 3.80 s | 2.80 s |
+| 14155 | 14055 | 10.38 s | 7.62 s |
+| 14155 | 14082 | 10.07 s | 7.50 s |
+
+The 14201 baseline was [DemoWriter Pass 4](https://github.com/jhohen217/demoparser/commit/a5b442d0716862f86815e86d180c56d7daf03dcc). The 14155 baseline was the [ChetdeJong 1.0.0 source at `03d8a44`](https://github.com/ChetdeJong/cs2-demo-upgrade/commit/03d8a44b86c906b19fd10ddb46f1b7fe871714d8).
+
+All three 14155 outputs matched Chet's output byte for byte. Two 14201 outputs matched Pass 4 byte for byte. The 13984 input produced one different sendtable due to light-probe symbol order. Resolving the symbols yielded identical schemas, and all gameplay packets matched. The fork uses a stable symbol order on repeated runs.
+
 # Technical overview
 
 The stages below describe the 14155 streaming engine.
