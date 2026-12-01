@@ -2,7 +2,7 @@ use super::effects::{self, EffectEmitter, GameEventTracker, PlayerHurtEvent};
 use super::tracker::Ag2Tracker;
 use super::{SCHEMA_RULES, TARGET_PATCH};
 use crate::assets::{self, Remap14155};
-use crate::codec::{self, Bits, Command, EntityClasses, Entry, FieldValue, Path, Schema, Value};
+use crate::codec::{self, Bits, Command, DecodeScratch, EntityClasses, Entry, FieldValue, Path, Schema, Value};
 use crate::convert::Verify;
 use crate::convert::bench::{StageTimings, Timer};
 use crate::convert::common::{BaselinePair, get_or_init_once, patch_file_header, patch_server_info};
@@ -232,6 +232,7 @@ pub(crate) struct Port14155<'a> {
 	verify: Verify,
 	pub(super) source_classes: EntityClasses,
 	pub(super) output_classes: EntityClasses,
+	pub(super) decode_scratch: DecodeScratch,
 	pub(super) server_tick: u32,
 	headers_patched: usize,
 	server_infos_patched: usize,
@@ -281,6 +282,7 @@ impl<'a> Port14155<'a> {
 			verify,
 			source_classes: EntityClasses::default(),
 			output_classes: EntityClasses::default(),
+			decode_scratch: DecodeScratch::default(),
 			server_tick: 0,
 			headers_patched: 0,
 			server_infos_patched: 0,
@@ -684,8 +686,12 @@ impl<'a> Port14155<'a> {
 	) -> Result<Vec<u8>> {
 		let before_classes = self.has_dropped_classes.then(|| live_source.clone());
 		let t_edec = Timer::start();
-		let (decoded, has_pvs) =
-			field_ops::decode_packet_entities_with_pvs(self.source_schema, live_source, &message.payload)?;
+		let (decoded, has_pvs) = field_ops::decode_packet_entities_with_pvs_cached(
+			self.source_schema,
+			live_source,
+			&message.payload,
+			&mut self.decode_scratch,
+		)?;
 		timings.add_entity_decode(t_edec);
 
 		let t_map = Timer::start();

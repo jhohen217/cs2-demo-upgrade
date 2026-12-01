@@ -176,21 +176,26 @@ impl Decoded {
 	}
 }
 
+#[derive(Default)]
+pub struct DecodeScratch {
+	paths: Vec<Path>,
+}
+
 fn read_fields(
 	reader: &mut BitReader<'_>,
 	schema: &Schema,
 	class_id: u32,
-	path_scratch: &mut Vec<Path>,
+	scratch: &mut DecodeScratch,
 ) -> Result<Vec<FieldValue>> {
-	path::decode_into(reader, path_scratch)?;
-	if path_scratch.is_empty() {
+	path::decode_into(reader, &mut scratch.paths)?;
+	if scratch.paths.is_empty() {
 		return Ok(Vec::new());
 	}
 
 	let data = reader.data();
 	let serializer = schema.serializer_of(class_id)?;
-	let mut fields = Vec::with_capacity(path_scratch.len());
-	for &path in path_scratch.iter() {
+	let mut fields = Vec::with_capacity(scratch.paths.len());
+	for &path in &scratch.paths {
 		let decoder = schema.decoder_in(class_id, serializer, &path)?;
 		let start = reader.position();
 		decoder
@@ -211,13 +216,24 @@ pub fn decode_entity_data(
 	updated_entries: i32,
 	has_pvs_bits: bool,
 ) -> Result<Decoded> {
+	let mut scratch = DecodeScratch::default();
+	decode_entity_data_with_scratch(schema, classes, data, updated_entries, has_pvs_bits, &mut scratch)
+}
+
+pub fn decode_entity_data_with_scratch(
+	schema: &Schema,
+	classes: &mut EntityClasses,
+	data: &[u8],
+	updated_entries: i32,
+	has_pvs_bits: bool,
+	scratch: &mut DecodeScratch,
+) -> Result<Decoded> {
 	ensure!(updated_entries >= 0, "negative updated_entries {updated_entries}");
 	let mut reader = BitReader::new(data);
 	let mut entity_index = -1i32;
 	let cap = (updated_entries as usize).min(data.len() * 8);
 	let mut entries = Vec::with_capacity(cap);
 	let mut field_bits = Vec::with_capacity(cap);
-	let mut path_scratch = Vec::new();
 
 	for entry_num in 0..updated_entries {
 		let delta = i32::try_from(reader.read_ubitvar()?)
@@ -233,7 +249,7 @@ pub fn decode_entity_data(
 				let serial = reader.read_bits(SERIAL_BITS).with_context(ctx)?;
 				let unknown = read_varint32(&mut reader).with_context(ctx)?;
 				let start = reader.position();
-				let fields = read_fields(&mut reader, schema, class_id, &mut path_scratch).with_context(ctx)?;
+				let fields = read_fields(&mut reader, schema, class_id, scratch).with_context(ctx)?;
 				classes.insert(entity_index, class_id).with_context(ctx)?;
 				(
 					Command::Create {
@@ -261,7 +277,7 @@ pub fn decode_entity_data(
 						.get(entity_index)
 						.with_context(|| format!("{}: update of an unknown entity", ctx()))?;
 					let start = reader.position();
-					let fields = read_fields(&mut reader, schema, class_id, &mut path_scratch).with_context(ctx)?;
+					let fields = read_fields(&mut reader, schema, class_id, scratch).with_context(ctx)?;
 					(
 						Command::Update {
 							pvs_high_bit: pvs.map(|bits| bits & 0b10 != 0),
@@ -299,7 +315,8 @@ pub fn decode_entity_data(
 
 pub fn decode_fields(schema: &Schema, class_id: u32, data: &[u8]) -> Result<(Vec<FieldValue>, Bits)> {
 	let mut reader = BitReader::new(data);
-	let fields = read_fields(&mut reader, schema, class_id, &mut Vec::new())?;
+	let mut scratch = DecodeScratch::default();
+	let fields = read_fields(&mut reader, schema, class_id, &mut scratch)?;
 	let end = reader.position();
 	let leftover = data.len() * 8 - end;
 	ensure!(leftover < 8, "{leftover} bits left after field list");

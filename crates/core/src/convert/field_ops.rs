@@ -1,6 +1,8 @@
 #![cfg_attr(not(feature = "pack-assets"), allow(dead_code))]
 
-use crate::codec::{self, Bits, Command, Decoded, Decoder, EntityClasses, Entry, FieldValue, Path, Schema, Value};
+use crate::codec::{
+	self, Bits, Command, DecodeScratch, Decoded, Decoder, EntityClasses, Entry, FieldValue, Path, Schema, Value,
+};
 use crate::demo::packet::field;
 use crate::demo::pb;
 use anyhow::{Result, bail};
@@ -12,6 +14,16 @@ pub fn decode_packet_entities_with_pvs(
 	schema: &Schema,
 	classes: &mut EntityClasses,
 	payload: &[u8],
+) -> Result<(Decoded, bool)> {
+	let mut scratch = DecodeScratch::default();
+	decode_packet_entities_with_pvs_cached(schema, classes, payload, &mut scratch)
+}
+
+pub(crate) fn decode_packet_entities_with_pvs_cached(
+	schema: &Schema,
+	classes: &mut EntityClasses,
+	payload: &[u8],
+	scratch: &mut DecodeScratch,
 ) -> Result<(Decoded, bool)> {
 	let mut data: &[u8] = &[];
 	let mut updated_entries = 0i32;
@@ -37,7 +49,7 @@ pub fn decode_packet_entities_with_pvs(
 			_ => {}
 		}
 	}
-	let decoded = codec::decode_entity_data(schema, classes, data, updated_entries, has_pvs)?;
+	let decoded = codec::decode_entity_data_with_scratch(schema, classes, data, updated_entries, has_pvs, scratch)?;
 	Ok((decoded, has_pvs))
 }
 

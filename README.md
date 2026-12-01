@@ -20,23 +20,25 @@ cargo build --release --locked -p cs2-demo-upgrade
 | `--out <dir>` | Use the DemoWriter receipt interface. Add `--no-hash` to omit SHA-256 or `--audit-only` to keep receipts only. |
 | `verify` | Inspect an existing demo. Add `--roundtrip-limit <N>` for DemoWriter's packet roundtrip checks. |
 
-The CLI accepts multiple files or folders and writes `*_upgraded.dem` alongside its inputs by default. Use `-o` for a specific file or batch directory, `-r` to recurse, and `--json` for newline-delimited progress. The 14201 engine always validates its converted data. `--verify` also reads the written file through the structural verifier.
+The CLI accepts multiple files or folders and writes `*_upgraded.dem` alongside its inputs by default. Use `-o` for a specific file or batch directory, `-r` to recurse, `-v` for per-stage `14201:` or `14155` timings, `--profiles-dir` / `--target-reference` / `--game-dir` to override `14201` assets directly, and `--json` for newline-delimited progress. The 14201 engine streams output with live step progress and validates converted data; `--verify` also checks the written file through the parallelized structural verifier. Batch runs launch `14201` jobs inside a shared `rayon` thread pool (up to 4 concurrent demos) and size `14155` concurrency to keep per-demo pools populated (`>= 5` threads per demo).
 
 The [upstream web version](https://cs2-demo-upgrade.chetdejong.com/) continues to use the 14155 engine. See [native source provenance](native/README.md) for the embedded DemoWriter build inputs.
 
 ## Performance
 
-Median wall time over three alternating Windows runs on an i9-9900K. Each pair used the same input, target protocol, and thread budget. Times include writing the output. The 14201 runs used 16 threads with receipt hashing disabled. The 14155 runs used 10 threads with the optional verification pass disabled.
+Median wall time over three alternating Windows runs (`RAYON_NUM_THREADS=16`). Each pair used the same input, target protocol, and thread budget. Times include writing the output. The 14201 runs used 16 threads with receipt hashing disabled. The 14155 runs used 10 threads with the optional verification pass disabled. Fork 1.2.0 was paired in the same session against Pass 4 / Chet (`2.40s / 10.00s / 8.69s / 13.44s` for 14201; `3.73s / 10.71s / 10.09s / 17.17s` for 14155; `0.76s` for `verify 14055`).
 
-| Target | Source demo | Baseline | Fork 1.1.0 |
-| --- | --- | ---: | ---: |
-| 14201 | 13984 | 2.45 s | 2.47 s |
-| 14201 | 14055 | 10.20 s | 10.14 s |
-| 14201 | 14082 | 8.73 s | 8.98 s |
-| 14201 | All three in one batch | 13.52 s | 14.19 s |
-| 14155 | 13984 | 3.80 s | 2.80 s |
-| 14155 | 14055 | 10.38 s | 7.62 s |
-| 14155 | 14082 | 10.07 s | 7.50 s |
+| Target | Source demo | Baseline | Fork 1.1.0 | Fork 1.2.0 |
+| --- | --- | ---: | ---: | ---: |
+| 14201 | 13984 | 2.45 s | 2.47 s | 1.88 s |
+| 14201 | 14055 | 10.20 s | 10.14 s | 7.66 s |
+| 14201 | 14082 | 8.73 s | 8.98 s | 6.78 s |
+| 14201 | All three in one batch | 13.52 s | 14.19 s | 10.44 s |
+| 14155 | 13984 | 3.80 s | 2.80 s | 2.78 s |
+| 14155 | 14055 | 10.38 s | 7.62 s | 7.63 s |
+| 14155 | 14082 | 10.07 s | 7.50 s | 7.56 s |
+| 14155 | All three in one batch | 17.17 s | — | 12.66 s |
+| `verify` | 14055 | 0.76 s | — | 0.26 s |
 
 The 14201 baseline was [DemoWriter Pass 4](https://github.com/jhohen217/demoparser/commit/a5b442d0716862f86815e86d180c56d7daf03dcc). The 14155 baseline was the [ChetdeJong 1.0.0 source at `03d8a44`](https://github.com/ChetdeJong/cs2-demo-upgrade/commit/03d8a44b86c906b19fd10ddb46f1b7fe871714d8).
 

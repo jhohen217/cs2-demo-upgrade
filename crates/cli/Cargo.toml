@@ -1,6 +1,6 @@
 [package]
 name = "cs2-demo-upgrade"
-version = "1.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Upgrade and trim CS2 demos for protocol 14201 or 14155"

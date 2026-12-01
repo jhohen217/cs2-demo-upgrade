@@ -471,7 +471,7 @@ impl<'a> SchemaMapper<'a> {
 		fields.truncate(write);
 
 		if !is_sorted {
-			fields.sort_by_key(|a| a.path);
+			fields.sort_unstable_by_key(|a| a.path);
 			ensure!(
 				fields.windows(2).all(|pair| pair[0].path != pair[1].path),
 				"two source fields mapped to the same target path"
