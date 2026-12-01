@@ -10,6 +10,7 @@ use io_ops::{
 	default_output_path, ensure_distinct_output, map_file, pause_if_standalone_console,
 };
 use json_out::Event;
+use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -121,13 +122,14 @@ enum Target {
 }
 
 #[derive(Clone, Copy)]
-struct ConvertOptions {
+struct ConvertOptions<'pool> {
 	target: Target,
 	verify: Verify,
 	threads: usize,
+	current_pool: Option<&'pool ThreadPool>,
 }
 
-impl ConvertOptions {
+impl ConvertOptions<'_> {
 	fn from_cli(cli: &Cli) -> Self {
 		let cap = match cli.target {
 			Target::Current => 16,
@@ -145,6 +147,7 @@ impl ConvertOptions {
 			target: cli.target,
 			verify: if cli.verify { Verify::On } else { Verify::Off },
 			threads,
+			current_pool: None,
 		}
 	}
 
@@ -278,7 +281,7 @@ struct ConvertedDemo {
 fn convert_demo(
 	input_path: &Path,
 	out_path: &Path,
-	options: ConvertOptions,
+	options: ConvertOptions<'_>,
 	on_progress: &mut dyn FnMut(Progress),
 ) -> Result<ConvertedDemo> {
 	if matches!(options.target, Target::Current) {
@@ -344,7 +347,7 @@ fn convert_demo(
 	})
 }
 
-fn convert_current(input_path: &Path, out_path: &Path, options: ConvertOptions) -> Result<ConvertedDemo> {
+fn convert_current(input_path: &Path, out_path: &Path, options: ConvertOptions<'_>) -> Result<ConvertedDemo> {
 	use demo_writer::upgrader::{AG2_PROTOCOL_CUTOFF, TARGET_PROTOCOL, UpgraderContext, upgrade_demo_bytes};
 
 	static CONTEXT: OnceLock<Result<UpgraderContext, String>> = OnceLock::new();
@@ -354,8 +357,14 @@ fn convert_current(input_path: &Path, out_path: &Path, options: ConvertOptions) 
 		.get_or_init(|| UpgraderContext::load_embedded().map_err(|err| format!("{err:#}")))
 		.as_ref()
 		.map_err(|err| anyhow::anyhow!("load 14201 upgrade assets: {err}"))?;
-	let workers = rayon::ThreadPoolBuilder::new().num_threads(options.threads).build()?;
-	let upgraded = workers.install(|| upgrade_demo_bytes(&map, ctx))?;
+	let convert = || upgrade_demo_bytes(&map, ctx);
+	let upgraded = match options.current_pool {
+		Some(pool) => pool.install(convert),
+		None => ThreadPoolBuilder::new()
+			.num_threads(options.threads)
+			.build()?
+			.install(convert),
+	}?;
 	let (partial, mut file) = PartialFile::create(out_path)?;
 	file.write_all(&upgraded.output_bytes).context("write converted demo")?;
 	drop(file);
@@ -394,7 +403,7 @@ fn convert_current(input_path: &Path, out_path: &Path, options: ConvertOptions) 
 fn convert_one_text(
 	input_path: &Path,
 	out_path: &Path,
-	options: ConvertOptions,
+	options: ConvertOptions<'_>,
 	verbose: bool,
 	show_progress: bool,
 ) -> Result<String> {
@@ -462,7 +471,7 @@ fn convert_one_text(
 	Ok(out)
 }
 
-fn convert_one_json(input_path: &Path, out_path: &Path, options: ConvertOptions) -> Result<(), ()> {
+fn convert_one_json(input_path: &Path, out_path: &Path, options: ConvertOptions<'_>) -> Result<(), ()> {
 	let input_str = input_path.to_string_lossy();
 	let output_str = out_path.to_string_lossy();
 	json_out::emit(&Event::Start {
@@ -596,7 +605,7 @@ fn print_batch_found(inputs: &[PathBuf], jobs: &[BatchJob], recursive: bool) {
 	}
 }
 
-fn run_batch_json(jobs: &[BatchJob], options: ConvertOptions, batch_workers: usize) -> ExitCode {
+fn run_batch_json(jobs: &[BatchJob], options: ConvertOptions<'_>, batch_workers: usize) -> ExitCode {
 	if batch_workers == 1 {
 		let mut failed = false;
 		for job in jobs {
@@ -636,7 +645,12 @@ fn run_batch_json(jobs: &[BatchJob], options: ConvertOptions, batch_workers: usi
 	}
 }
 
-fn run_batch_text(jobs: &[BatchJob], options: ConvertOptions, batch_workers: usize, verbose: bool) -> (usize, usize) {
+fn run_batch_text(
+	jobs: &[BatchJob],
+	options: ConvertOptions<'_>,
+	batch_workers: usize,
+	verbose: bool,
+) -> (usize, usize) {
 	let to_run = jobs.len();
 	println!("Converting {to_run} demo(s)...");
 	let _ = std::io::stdout().flush();
@@ -746,11 +760,22 @@ fn run_batch(inputs: &[PathBuf], cli: &Cli) -> Result<ExitCode> {
 	}
 
 	let options = ConvertOptions::from_cli(cli);
-	// Cap concurrent demos at 4 to keep mmap + heap RSS bounded while dividing the thread budget.
+	// Cap concurrent demos to bound mmap and heap use.
 	let batch_workers = if jobs.len() > 1 && options.threads > 1 {
 		options.threads.min(jobs.len()).min(4)
 	} else {
 		1
+	};
+	if batch_workers > 1 {
+		// Starting large demos first reduces the long tail of a mixed batch.
+		jobs.sort_by_cached_key(|job| std::cmp::Reverse(std::fs::metadata(&job.input).map_or(0, |m| m.len())));
+	}
+	let current_pool = (matches!(options.target, Target::Current) && batch_workers > 1)
+		.then(|| ThreadPoolBuilder::new().num_threads(options.threads).build())
+		.transpose()?;
+	let options = ConvertOptions {
+		current_pool: current_pool.as_ref(),
+		..options
 	};
 
 	if cli.json {
