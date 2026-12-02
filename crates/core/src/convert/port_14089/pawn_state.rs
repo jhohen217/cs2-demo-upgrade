@@ -186,9 +186,9 @@ impl<'a> PawnVelocityTracker<'a> {
 		out
 	}
 
-	pub(super) fn inject_updates(&self, converted: &mut Vec<Entry>, moved: &[(i32, [f32; 3])], has_pvs: bool) {
+	pub(super) fn inject_updates(&self, converted: &mut Vec<Entry>, moved: &[(i32, [f32; 3])]) {
 		for &(entity_index, velocity) in moved {
-			field_ops::merge_entity_fields(converted, entity_index, has_pvs, self.encode_velocity(velocity));
+			field_ops::merge_entity_fields(converted, entity_index, self.encode_velocity(velocity));
 		}
 	}
 

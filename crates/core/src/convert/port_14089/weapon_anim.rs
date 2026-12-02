@@ -13,6 +13,7 @@ pub(super) enum WeaponState {
 	Deploy = 11,
 	Idle = 50,
 	Shoot = 100,
+	ShootSecondary = 101,
 	PullPin = 200,
 	GrenadeReady = 201,
 	Throw = 202,
@@ -60,6 +61,7 @@ struct TickInputs {
 	active: Option<bool>,
 	owned: Option<bool>,
 	shot: bool,
+	fire_event: Option<u32>,
 	next_primary_attack: Option<u32>,
 	pin_pulled: Option<bool>,
 	thrown: bool,
@@ -81,6 +83,7 @@ struct WeaponStateMachine {
 	pin_pulled: bool,
 	in_reload: bool,
 	arming: bool,
+	fire_event: u32,
 	scheduled: Option<(u32, WeaponState)>,
 	reload_end_tick: u32,
 }
@@ -112,6 +115,9 @@ impl WeaponStateMachine {
 		let was_active = self.active;
 		if let Some(active) = input.active {
 			self.active = active;
+		}
+		if let Some(fire_event) = input.fire_event {
+			self.fire_event = fire_event;
 		}
 
 		if was_owned && !self.owned {
@@ -187,11 +193,12 @@ impl WeaponStateMachine {
 			WeaponKind::Gun | WeaponKind::ShellLoadingGun => {
 				let mut emitted = None;
 				if input.shot {
-					emitted = self.transition(
-						tick,
-						WeaponState::Shoot,
-						Some((tick + SHOT_DURATION_TICKS, WeaponState::Idle)),
-					);
+					let state = if self.fire_event == 1 {
+						WeaponState::ShootSecondary
+					} else {
+						WeaponState::Shoot
+					};
+					emitted = self.transition(tick, state, Some((tick + SHOT_DURATION_TICKS, WeaponState::Idle)));
 				}
 				let reload_started = input.in_reload == Some(true) && !self.in_reload;
 				let reload_ended = input.in_reload == Some(false) && self.in_reload;
@@ -243,6 +250,7 @@ impl WeaponStateMachine {
 enum WeaponInputField {
 	Owner,
 	LastShotTime,
+	FireEvent,
 	NextPrimaryAttack,
 	PinPulled,
 	ThrowTime,
@@ -256,6 +264,7 @@ fn classify_weapon_field(leaf: &str) -> Option<WeaponInputField> {
 	Some(match leaf {
 		"m_hOwnerEntity" => WeaponInputField::Owner,
 		"m_fLastShotTime" => WeaponInputField::LastShotTime,
+		"m_ePlayerFireEvent" => WeaponInputField::FireEvent,
 		"m_nNextPrimaryAttackTick" => WeaponInputField::NextPrimaryAttack,
 		"m_bPinPulled" => WeaponInputField::PinPulled,
 		"m_fThrowTime" => WeaponInputField::ThrowTime,
@@ -517,6 +526,7 @@ impl<'a> WeaponAnimTracker<'a> {
 				match field_kind {
 					WeaponInputField::Owner => tick_input.owned = Some(numeric as u32 != INVALID_OWNER_HANDLE),
 					WeaponInputField::LastShotTime => tick_input.shot = true,
+					WeaponInputField::FireEvent => tick_input.fire_event = Some(numeric as u32),
 					WeaponInputField::NextPrimaryAttack => tick_input.next_primary_attack = Some(numeric as u32),
 					WeaponInputField::PinPulled => tick_input.pin_pulled = Some(numeric != 0.0),
 					WeaponInputField::ThrowTime => tick_input.thrown = numeric != 0.0,
@@ -536,7 +546,6 @@ impl<'a> WeaponAnimTracker<'a> {
 		restarted: &[i32],
 		source_classes: &EntityClasses,
 		mapper: &SchemaMapper<'_>,
-		has_pvs: bool,
 	) -> Result<()> {
 		let snapshot: Vec<(i32, Option<WeaponState>, u32)> = self
 			.machines
@@ -567,7 +576,6 @@ impl<'a> WeaponAnimTracker<'a> {
 			field_ops::merge_entity_fields(
 				converted,
 				entity_index,
-				has_pvs,
 				vec![
 					FieldValue {
 						path: paths.state,

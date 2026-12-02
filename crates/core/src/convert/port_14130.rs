@@ -221,8 +221,7 @@ impl<'a> Port14130<'a> {
 			std::mem::take(&mut self.live_classes)
 		};
 		let t_edec = Timer::start();
-		let (mut decoded, has_pvs) =
-			field_ops::decode_packet_entities_with_pvs(self.schema, &mut state, &message.payload)?;
+		let mut decoded = field_ops::decode_packet_entities(self.schema, &mut state, &message.payload)?;
 		timings.add_entity_decode(t_edec);
 
 		let t_map = Timer::start();
@@ -276,7 +275,7 @@ impl<'a> Port14130<'a> {
 			self.schema,
 			&message.payload,
 			&decoded.entries,
-			has_pvs,
+			false,
 			decoded.padding(),
 			&decoded.tail,
 		)?;

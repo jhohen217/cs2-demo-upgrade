@@ -44,6 +44,13 @@ The 14201 baseline was [DemoWriter Pass 4](https://github.com/jhohen217/demopars
 
 All three 14155 outputs matched Chet's output byte for byte. Two 14201 outputs matched Pass 4 byte for byte. The 13984 input produced one different sendtable due to light-probe symbol order. Resolving the symbols yielded identical schemas, and all gameplay packets matched. The fork uses a stable symbol order on repeated runs.
 
+`1.2.2` merges [upstream `v1.0.1` (`2b56b5e`)](https://github.com/ChetdeJong/cs2-demo-upgrade/commit/2b56b5e96d1e4637fa153a75422cf1eb75d3bfbd), which strips deprecated `CSVCMsg_PacketEntities` PVS field 16 in Stage 1 and fixes Dual Berettas firing animation on pre-`1.40.8.9` demos.
+
+## Known issues (cannot be fixed)
+
+- Demos with maps that were removed from current CS2 build will fail to load. There are no workshop ids for these maps (in demos) to download from. Unlike with CSGO Valve doesn't maintain older versions in workshop for CS2. Only workaround is to download older CS2 build and manually add the map to `game/csgo/maps`.
+- Demos with newer map version (e.g. anubis) will play on currently installed one, same issue as above.
+
 # Technical overview
 
 The stages below describe the 14155 streaming engine.
@@ -109,7 +116,7 @@ Upgrading demos requires Valve's schemas, model paths, skeletons, and animation 
 
 ## Notes
 
-- Research and *most* of the code in this project are AI-assited.
+- Research and *most* of the code in this project are AI-assisted.
 - Thanks to [LaihoE/demoparser](https://github.com/LaihoE/demoparser) and [related projects](https://github.com/LaihoE/demoparser#acknowledgements) for researching on CS2 demo format, that made this tool possible.
 - This project does not accept PRs without prior discussion.
 - This project does not provide any technical support, but you are free to create an issue to report bugs.

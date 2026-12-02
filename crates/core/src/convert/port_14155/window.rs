@@ -136,7 +136,6 @@ struct SteadyPacket<'a> {
 	entity_msg_idx: usize,
 	converted: Vec<Entry>,
 	tail: Bits,
-	has_pvs: bool,
 	pawn_fields: Vec<(i32, Vec<FieldValue>)>,
 	wpn_fields: Vec<(i32, Vec<FieldValue>)>,
 }
@@ -177,7 +176,6 @@ pub(crate) struct EncodeJob {
 	entity_msg_idx: usize,
 	converted: Vec<Entry>,
 	tail: Bits,
-	has_pvs: bool,
 }
 
 /// Checks if a packet is steady-state (no pawn/weapon structural changes or ownership changes)
@@ -342,7 +340,6 @@ fn encode_and_compress(mut job: EncodeJob, target: &'static TargetBundle) -> Res
 		&target.schema,
 		&job.stream.messages[job.entity_msg_idx].payload,
 		&job.converted,
-		job.has_pvs,
 		&job.tail,
 	)?;
 	enc_timings.stage.add_entity_encode(t_eenc);
@@ -503,7 +500,7 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 		let mut live_source = std::mem::take(&mut self.port.source_classes);
 		let before_classes = self.port.has_dropped_classes.then(|| live_source.clone());
 		let t_edec = Timer::start();
-		let (decoded, has_pvs) = field_ops::decode_packet_entities_with_pvs_cached(
+		let decoded = field_ops::decode_packet_entities_cached(
 			self.port.source_schema,
 			&mut live_source,
 			&stream.messages[entity_idx].payload,
@@ -553,7 +550,6 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 				syms: &self.port.target.ag2_syms,
 				classes: &live_output,
 				hurt_events: &hurt_events,
-				has_pvs,
 				is_full_packet: false,
 				server_tick: self.port.server_tick,
 				effects: &mut self.port.effects,
@@ -589,7 +585,6 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 					entity_msg_idx,
 					converted,
 					tail: decoded.tail,
-					has_pvs,
 				},
 				self.port.target,
 			)?;
@@ -701,7 +696,6 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 			entity_msg_idx: entity_idx,
 			converted,
 			tail: decoded.tail,
-			has_pvs,
 			pawn_fields,
 			wpn_fields,
 		});
@@ -832,7 +826,7 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 				}
 				if !tick_res.fields.is_empty() {
 					let fields = std::mem::take(&mut tick_res.fields);
-					field_ops::merge_entity_fields(&mut pkt.converted, *pawn_idx, pkt.has_pvs, fields);
+					field_ops::merge_entity_fields(&mut pkt.converted, *pawn_idx, fields);
 				}
 				if let Some(weapon_handle) = tracker.pawns.get(pawn_idx).and_then(|p| p.active_weapon_handle) {
 					for ev in &tick_res.particles {
@@ -869,7 +863,6 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 				entity_msg_idx,
 				converted: pkt.converted,
 				tail: pkt.tail,
-				has_pvs: pkt.has_pvs,
 			});
 		}
 

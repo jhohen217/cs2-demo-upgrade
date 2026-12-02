@@ -5,7 +5,7 @@ use crate::codec::{
 };
 use crate::demo::packet::field;
 use crate::demo::pb;
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 
 const INVALID_ENTITY_HANDLE: u32 = 0xFF_FFFF;
 const ENTITY_INDEX_MASK: u32 = 0x3FFF;
@@ -53,8 +53,21 @@ pub(crate) fn decode_packet_entities_with_pvs_cached(
 	Ok((decoded, has_pvs))
 }
 
+pub(crate) fn decode_packet_entities_cached(
+	schema: &Schema,
+	classes: &mut EntityClasses,
+	payload: &[u8],
+	scratch: &mut DecodeScratch,
+) -> Result<Decoded> {
+	let (decoded, has_pvs) = decode_packet_entities_with_pvs_cached(schema, classes, payload, scratch)?;
+	ensure!(!has_pvs, "svc_PacketEntities has legacy PVS visibility bits");
+	Ok(decoded)
+}
+
 pub fn decode_packet_entities(schema: &Schema, classes: &mut EntityClasses, payload: &[u8]) -> Result<Decoded> {
-	Ok(decode_packet_entities_with_pvs(schema, classes, payload)?.0)
+	let (decoded, has_pvs) = decode_packet_entities_with_pvs(schema, classes, payload)?;
+	ensure!(!has_pvs, "svc_PacketEntities has legacy PVS visibility bits");
+	Ok(decoded)
 }
 
 pub(crate) fn read_varint(bits: &Bits, max_bytes: usize) -> u64 {
@@ -217,26 +230,14 @@ impl<'a> FieldEditor<'a> {
 	}
 }
 
-// Merges synthesized fields into an entity's packet entry, creating or upgrading an Update entry if needed.
-pub(crate) fn merge_entity_fields(
-	entries: &mut Vec<Entry>,
-	entity_index: i32,
-	has_pvs: bool,
-	mut new_fields: Vec<FieldValue>,
-) {
+// Merges synthesized fields into an entity's packet entry, creating an Update entry if needed.
+pub(crate) fn merge_entity_fields(entries: &mut Vec<Entry>, entity_index: i32, mut new_fields: Vec<FieldValue>) {
 	match entries.binary_search_by_key(&entity_index, |e| e.index) {
 		Ok(idx) => match &mut entries[idx].command {
 			Command::Create { fields, .. } | Command::Update { fields, .. } => {
 				FieldEditor::new(fields).upsert_all(new_fields);
 			}
-			cmd @ Command::UpdateNoFields { .. } => {
-				new_fields.sort_by(|a, b| a.path.as_slice().cmp(b.path.as_slice()));
-				*cmd = Command::Update {
-					pvs_high_bit: has_pvs.then_some(false),
-					fields: new_fields,
-				};
-			}
-			Command::Leave | Command::Delete => {}
+			Command::Leave | Command::Delete | Command::UpdateNoFields { .. } => {}
 		},
 		Err(insert_at) => {
 			new_fields.sort_by(|a, b| a.path.as_slice().cmp(b.path.as_slice()));
@@ -245,7 +246,7 @@ pub(crate) fn merge_entity_fields(
 				Entry {
 					index: entity_index,
 					command: Command::Update {
-						pvs_high_bit: has_pvs.then_some(false),
+						pvs_high_bit: None,
 						fields: new_fields,
 					},
 				},

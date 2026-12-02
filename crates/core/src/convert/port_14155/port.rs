@@ -686,7 +686,7 @@ impl<'a> Port14155<'a> {
 	) -> Result<Vec<u8>> {
 		let before_classes = self.has_dropped_classes.then(|| live_source.clone());
 		let t_edec = Timer::start();
-		let (decoded, has_pvs) = field_ops::decode_packet_entities_with_pvs_cached(
+		let decoded = field_ops::decode_packet_entities_cached(
 			self.source_schema,
 			live_source,
 			&message.payload,
@@ -717,7 +717,6 @@ impl<'a> Port14155<'a> {
 			syms: &self.target.ag2_syms,
 			classes: &live_output,
 			hurt_events: &hurt_events,
-			has_pvs,
 			is_full_packet,
 			server_tick: self.server_tick,
 			effects: &mut self.effects,
@@ -737,13 +736,7 @@ impl<'a> Port14155<'a> {
 		}
 
 		let t_eenc = Timer::start();
-		let patched = encode_packet_entities_msg(
-			&self.target.schema,
-			&message.payload,
-			&converted,
-			has_pvs,
-			&decoded.tail,
-		)?;
+		let patched = encode_packet_entities_msg(&self.target.schema, &message.payload, &converted, &decoded.tail)?;
 		timings.add_entity_encode(t_eenc);
 		Ok(patched)
 	}
@@ -865,10 +858,9 @@ pub(super) fn encode_packet_entities_msg(
 	schema: &Schema,
 	orig_payload: &[u8],
 	converted: &[Entry],
-	has_pvs: bool,
 	tail: &Bits,
 ) -> Result<Vec<u8>> {
-	let (encoded, field_bits) = codec::encode_message_entities(schema, orig_payload, converted, has_pvs, None, tail)?;
+	let (encoded, field_bits) = codec::encode_message_entities(schema, orig_payload, converted, false, None, tail)?;
 	let serialized = codec::serialized_entities(converted, &field_bits);
 	let entry_count = converted.len();
 

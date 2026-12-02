@@ -43,7 +43,6 @@ pub(super) struct ApplyCtx<'a> {
 	pub(super) syms: &'a Ag2Symbols,
 	pub(super) classes: &'a EntityClasses,
 	pub(super) hurt_events: &'a [PlayerHurtEvent],
-	pub(super) has_pvs: bool,
 	pub(super) is_full_packet: bool,
 	pub(super) server_tick: u32,
 	pub(super) effects: &'a mut EffectEmitter,
@@ -166,7 +165,6 @@ impl Ag2Tracker {
 		let bundle = ctx.bundle;
 		let syms = ctx.syms;
 		let server_tick = ctx.server_tick;
-		let has_pvs = ctx.has_pvs;
 
 		let dt = if self.prev_tick == 0 {
 			MIN_DT_SECS
@@ -350,7 +348,7 @@ impl Ag2Tracker {
 				wpn.sent_deploy_tick = Some(dtick);
 			}
 			if !wpn_out.is_empty() {
-				field_ops::merge_entity_fields(entries, w_idx, has_pvs, wpn_out);
+				field_ops::merge_entity_fields(entries, w_idx, wpn_out);
 			}
 		}
 
@@ -423,7 +421,7 @@ impl Ag2Tracker {
 				pawn.clear_dead_state(syms);
 				pawn.slots.emit_dead(&self.pawn_paths.recipe, is_create, &mut pawn_out);
 				if !pawn_out.is_empty() {
-					field_ops::merge_entity_fields(entries, pawn_idx, has_pvs, pawn_out);
+					field_ops::merge_entity_fields(entries, pawn_idx, pawn_out);
 				}
 				continue;
 			}
@@ -445,7 +443,7 @@ impl Ag2Tracker {
 				ctx.report.recipes_emitted += 1;
 			}
 			if !pawn_out.is_empty() {
-				field_ops::merge_entity_fields(entries, pawn_idx, has_pvs, pawn_out);
+				field_ops::merge_entity_fields(entries, pawn_idx, pawn_out);
 			}
 			if let Some(weapon_handle) = raw_handle {
 				for ev in &particles {

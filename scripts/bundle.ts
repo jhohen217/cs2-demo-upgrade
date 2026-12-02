@@ -191,6 +191,9 @@ async function main() {
 	await Bun.write(outPath, zipped);
 
 	console.log(`Created ${outPath}`);
+	console.log('Signing...');
+	await $`gpg --armor --detach-sign --output ${outPath}.asc ${outPath}`;
+	console.log('Done');
 }
 
 await main();
