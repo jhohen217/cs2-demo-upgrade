@@ -1,10 +1,10 @@
 use anyhow::{Context, Result, bail};
 use memmap2::Mmap;
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 const UPGRADED_SUFFIX: &str = "_upgraded";
 
@@ -19,51 +19,69 @@ pub(crate) enum OverwriteChoice {
 	Abort,
 }
 
-/// Writes to a sibling `.partial` file and deletes it on drop unless committed.
+/// Owns a unique sibling temporary file until the conversion is committed.
 pub(crate) struct PartialFile {
-	partial: PathBuf,
+	partial: NamedTempFile,
 	target: PathBuf,
-	committed: bool,
 }
 
 impl PartialFile {
 	pub(crate) fn create(target: &Path) -> Result<(Self, File)> {
-		if let Some(parent) = target.parent()
-			&& !parent.as_os_str().is_empty()
-		{
-			fs::create_dir_all(parent).with_context(|| format!("create directory {}", parent.display()))?;
-		}
-		let mut partial_os = OsString::from(target.as_os_str());
-		partial_os.push(".partial");
-		let partial = PathBuf::from(partial_os);
-		let file = File::create(&partial).with_context(|| format!("create {}", partial.display()))?;
+		let parent = target
+			.parent()
+			.filter(|parent| !parent.as_os_str().is_empty())
+			.unwrap_or(Path::new("."));
+		fs::create_dir_all(parent).with_context(|| format!("create directory {}", parent.display()))?;
+		let partial = tempfile::Builder::new()
+			.suffix(".partial")
+			.tempfile_in(parent)
+			.with_context(|| format!("create temporary output in {}", parent.display()))?;
+		let file = partial
+			.reopen()
+			.with_context(|| format!("reopen {}", partial.path().display()))?;
 		Ok((
 			Self {
 				partial,
 				target: target.to_path_buf(),
-				committed: false,
 			},
 			file,
 		))
 	}
 
 	pub(crate) fn path(&self) -> &Path {
-		&self.partial
+		self.partial.path()
 	}
 
-	pub(crate) fn commit(mut self) -> Result<()> {
-		fs::rename(&self.partial, &self.target)
-			.with_context(|| format!("rename {} -> {}", self.partial.display(), self.target.display()))?;
-		self.committed = true;
+	pub(crate) fn commit(self) -> Result<()> {
+		self.partial
+			.persist(&self.target)
+			.with_context(|| format!("commit {}", self.target.display()))?;
 		Ok(())
 	}
 }
 
-impl Drop for PartialFile {
-	fn drop(&mut self) {
-		if !self.committed {
-			let _ = fs::remove_file(&self.partial);
-		}
+#[cfg(test)]
+mod partial_tests {
+	use super::*;
+
+	#[test]
+	fn concurrent_partial_writes_are_isolated_until_commit() {
+		let dir = tempfile::tempdir().unwrap();
+		let target = dir.path().join("output.dem");
+		fs::write(&target, b"old").unwrap();
+		let (first, mut first_file) = PartialFile::create(&target).unwrap();
+		let (second, mut second_file) = PartialFile::create(&target).unwrap();
+		assert_ne!(first.path(), second.path());
+		first_file.write_all(b"new").unwrap();
+		second_file.write_all(b"unfinished").unwrap();
+		drop(first_file);
+		drop(second_file);
+		let abandoned = second.path().to_path_buf();
+		drop(second);
+		assert!(!abandoned.exists());
+		assert_eq!(fs::read(&target).unwrap(), b"old");
+		first.commit().unwrap();
+		assert_eq!(fs::read(&target).unwrap(), b"new");
 	}
 }
 

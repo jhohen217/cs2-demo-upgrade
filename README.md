@@ -1,17 +1,51 @@
-# CS2 Demo Upgrade
+# VersionUpgrade 2.0
 
-CS2 Demo Upgrade is a tool that converts older CS2 demos from **1.39.4.8** through **1.41.4.1** to **1.41.5.5** (AG2 update). Note that this is only an attempt for such conversion, and it is not 100% accurate due to being a reverse engineered process, but visually it is mostly acceptable.
+This fork uses [ChetdeJong's CS2 Demo Upgrade](https://github.com/ChetdeJong/cs2-demo-upgrade/tree/0224e04c3e3631e232bcbe640263fa0b2f23a403) for conversion and DemoWriter for trimming. The CLI accepts files, directories and multiple inputs. WASM uses the upstream core only.
+
+| Source protocol | Ordinary conversion |
+| --- | --- |
+| 13948 through 14141 | Upgrade to 14155 |
+| 14155 and newer, including 14201 | Preserve the existing format and bytes |
+| Other versions | Reject conversion. Plain trimming remains independent of the conversion range. |
 
 ## Quick start
 
-Download [latest release.](https://github.com/ChetdeJong/cs2-demo-upgrade/releases) Drop demo(s) or folder with demos onto .exe file and it will create *_upgraded.dem file(s) next to original one(s). You can also use it through CLI, see `./cs2-demo-upgrade.exe -h`
+Build with stable Rust and Cargo. The Windows executable goes into target/release. Use separate output paths to preserve source recordings.
 
-The web version is available at https://cs2-demo-upgrade.chetdejong.com/ <br>However it is limited to one demo at the time and slower due being single threaded because of browser limits. The .exe is noticeably faster.
+~~~powershell
+cargo build --release --locked -p cs2-demo-upgrade
+VersionUpgrade match.dem -o converted.dem --verify
+VersionUpgrade matches -o converted --threads 16 --verify --json
+VersionUpgrade trim match.dem --round 12 -o round.dem
+VersionUpgrade trim match.dem --round 12 --upgrade -o converted-round.dem --json-report round.json
+VersionUpgrade trim match.dem --rounds 12-14 -o range.dem
+VersionUpgrade trim match.dem --round-list 12,13,14 --output-directory clips --upgrade
+VersionUpgrade trim match.dem --ticks 67315-69747 -o window.dem
+VersionUpgrade match.dem --out checked
+VersionUpgrade verify converted-round.dem --roundtrip-limit 2000
+~~~
 
-## Known issues (cannot be fixed)
+Round numbers follow the live match after restarts. Earlier labels may include a discarded knife round. Use --dry-run to check ticks before migrating saved selections. Trims can include earlier state from the nearest checkpoint. For highlights, trim first to avoid converting the entire match. Use --round-list to share a source parse.
 
-- Demos with maps that were removed from current CS2 build will fail to load. There are no workshop ids for these maps (in demos) to download from. Unlike with CSGO Valve doesn't maintain older versions in workshop for CS2. Only workaround is to download older CS2 build and manually add the map to `game/csgo/maps`.
-- Demos with newer map version (e.g. anubis) will play on currently installed one, same issue as above.
+## Verification and compatibility
+
+- --verify checks the output layout, schema, entities, tables and reconstructed animation recipes. With six or more threads per file the verifier reads completed writes concurrently, then checks the finalized header and frame sequence. The reported final verification time excludes work performed during conversion.
+- --out produces candidate.dem and upgrade-receipt.json. --audit-only leaves the candidate unwritten. Batch --skip-existing checks saved hashes against the input and output. Hashless receipts cannot provide cache hits. Offline checks do not establish in-game playback.
+- --map-compat requests a historical map in a converted playback copy. For an existing conversion use VersionUpgrade map-version converted.dem --source match.dem -o playback.dem, then VersionUpgrade verify playback.dem --map-compat. Workshop availability and local game support are required. Keep a normal conversion for further processing.
+- VersionUpgrade repair-inspects earlier-14201.dem -o repaired.dem recovers inspection starts from retained input history before map rewriting. Missing inputs and exact original poses cannot be inferred reliably. Conversion and trimming order can affect reconstructed poses.
+- The 14201 conversion target and external profile overrides are retired. DemoWriter consumers discover VersionUpgrade beside their executable or via an absolute S2DVR_VERSION_UPGRADE path. Plain trimming needs no helper.
+
+## Regression checks
+
+~~~powershell
+cargo test --workspace --locked
+cargo test --manifest-path native/DemoWriter/Cargo.toml --lib --locked
+$env:CS2_LEGACY_DEMO = (Resolve-Path match.dem).Path
+$env:CS2_LEGACY_ROUND = "12"
+cargo test --release --locked -p cs2-demo-upgrade --test upgrade -- --include-ignored
+~~~
+
+The optional recording test checks byte parity between one-step and two-step trims, serial and parallel verification, passthrough, final header offsets and receipt output. Recordings are not distributed.
 
 # Technical overview
 
