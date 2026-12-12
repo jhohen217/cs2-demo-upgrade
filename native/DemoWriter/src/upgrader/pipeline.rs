@@ -1337,6 +1337,50 @@ fn try_derive_render_gate_writes(
     Ok((create_writes, ordinary_writes))
 }
 
+fn defer_empty_opening_gate(
+    demo: &[u8],
+    index: &DemoIndex,
+    scan: &UnifiedScanResult,
+    gates: &mut [ScheduledFieldWrite],
+) -> Result<()> {
+    // Compact trims can carry a checkpoint and a command-only packet at tick 1.
+    // The checkpoint creates are not the linear stream's publication point.
+    if !scan.packet_scan.checkpoint_before_ordinary_ticks.contains(&1)
+        || !gates.iter().any(|g| g.tick == 1)
+    {
+        return Ok(());
+    }
+    let packet = |tick| -> Result<(usize, bool)> {
+        let key = (CMD_PACKET, tick);
+        ensure!(!scan.ambiguous_positions.contains(&key), "ambiguous opening packet {tick}");
+        let ordinal = *scan.frame_positions.get(&key).context("missing opening packet")?;
+        let f = &index.frames[ordinal];
+        let raw = f.payload(demo);
+        let decoded;
+        let bytes = if f.compressed {
+            decoded = snap::raw::Decoder::new().decompress_vec(raw)?;
+            &decoded[..]
+        } else { raw };
+        let msgs = read_net_messages_with_spans(pb_one_bytes(bytes, 3)?)?;
+        Ok((ordinal, msgs.iter().any(|m| m.msg_type == 55)))
+    };
+    let (first, has_entities) = packet(1)?;
+    if has_entities { return Ok(()); }
+    let (next, next_has_entities) = packet(2)?;
+    ensure!(first < next && next_has_entities && !scan.packet_scan.checkpoint_ticks.contains(&2),
+        "no safe opening packet for deferred movement flag");
+    for gate in gates.iter_mut().filter(|g| g.tick == 1) {
+        let same_actor = scan.events.iter().any(|ev| {
+            ev.tick == 1 && ev.checkpoint && ev.frame_ordinal < first && ev.kind == "create"
+                && ev.entity == gate.entity_id && ev.serial == gate.serial && ev.class_id == gate.class_id
+        });
+        ensure!(same_actor && !scan.ordinary_lifecycle_ticks.contains(&(gate.entity_id, 2)),
+            "opening movement flag crosses a player lifetime");
+        gate.tick = 2;
+    }
+    Ok(())
+}
+
 fn plan_render_gate_writes(
     source_demo: &[u8],
     receiver_demo: &[u8],
@@ -2385,7 +2429,7 @@ fn verify_packet_frame_stream(
     Ok(Some(ok))
 }
 
-fn verify_candidate_inproc(
+pub(super) fn verify_candidate_inproc(
     candidate: &[u8],
     orig_events: &[(i32, Vec<u8>)],
 ) -> Result<(usize, usize)> {
@@ -3747,7 +3791,7 @@ where
             .iter()
             .map(|(&dt, &nt)| (dt, nt as i32))
             .collect();
-        let (gate_creates, gate_ordinaries, rg_mode, rg_err) = plan_render_gate_writes(
+        let (gate_creates, mut gate_ordinaries, rg_mode, rg_err) = plan_render_gate_writes(
             src_bytes,
             &cur,
             &cur_builder,
@@ -3761,6 +3805,7 @@ where
                 None
             },
         )?;
+        defer_empty_opening_gate(&cur, &cur_idx, &scan, &mut gate_ordinaries)?;
         let render_gate_sec = (t5.elapsed().as_secs_f64() * 100.0).round() / 100.0;
         emit_progress("stage5_render_gate", 4);
 
@@ -4431,6 +4476,23 @@ mod pass4_tests {
     #[cfg(feature = "fixture-tests")]
     use crate::upgrader::wire::rewrite_frames_with_capacity;
     use crate::upgrader::wire::read_vpk_directory;
+
+    #[test]
+    #[ignore = "set COMPACT_OPENING_DEMO to a legacy trim with a command-only tick 1"]
+    fn compact_opening_publishes_movement_without_overwriting_a_checkpoint() {
+        let input = std::fs::read(std::env::var_os("COMPACT_OPENING_DEMO").unwrap()).unwrap();
+        let ctx = UpgraderContext::load_embedded().unwrap();
+        let out = upgrade_demo_bytes(&input, &ctx).unwrap();
+        assert_eq!(out.stages.unwrap().render_gate_mode, "command_witnesses");
+        assert_eq!(event_rows(&input).unwrap(), event_rows(&out.output_bytes).unwrap());
+        assert_eq!(read_demo_header(&out.output_bytes).unwrap().network_protocol, TARGET_PROTOCOL);
+        let index = DemoIndex::build(&out.output_bytes).unwrap();
+        let writes = crate::boundary::field_writes_matching(
+            &out.output_bytes, &index, -1, 1, 2, &[RENDER_GATE_FIELD],
+        ).unwrap();
+        assert!(writes.iter().any(|w| w.tick == 2 && w.value == "Bool(true)"));
+        assert!(!writes.iter().any(|w| w.tick == 1 && w.value == "Bool(true)"));
+    }
 
     #[test]
     fn vpk_directory_filtered_matches_full_scan() {

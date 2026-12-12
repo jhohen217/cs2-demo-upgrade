@@ -46,10 +46,44 @@ All three 14155 outputs matched Chet's output byte for byte. Two 14201 outputs m
 
 `1.2.2` merges [upstream `v1.0.1` (`2b56b5e`)](https://github.com/ChetdeJong/cs2-demo-upgrade/commit/2b56b5e96d1e4637fa153a75422cf1eb75d3bfbd), which strips deprecated `CSVCMsg_PacketEntities` PVS field 16 in Stage 1 and fixes Dual Berettas firing animation on pre-`1.40.8.9` demos.
 
-## Known issues (cannot be fixed)
+## Compact replay fixes in 1.2.4
 
-- Demos with maps that were removed from current CS2 build will fail to load. There are no workshop ids for these maps (in demos) to download from. Unlike with CSGO Valve doesn't maintain older versions in workshop for CS2. Only workaround is to download older CS2 build and manually add the map to `game/csgo/maps`.
-- Demos with newer map version (e.g. anubis) will play on currently installed one, same issue as above.
+- **14201** handles trims that start with a seek checkpoint and a command-only packet at tick 1. It writes the movement flag at tick 2 only after matching the player, class and serial and checking for intervening lifetime changes.
+- **14155** tracks the original class slots removed from each linear `instancebaseline` snapshot. Later sparse updates keep their class associations. Seek-only checkpoints leave the linear mapping intact.
+- Reconvert affected clips from their original inputs with `--verify`. Existing output files remain unchanged.
+
+## Map versions and replay repairs in 1.2.3
+
+The 14155 engine incorporates the [ChetdeJong v1.0.2 core changes](https://github.com/ChetdeJong/cs2-demo-upgrade/commit/0224e04c3e3631e232bcbe640263fa0b2f23a403). These include round transitions, server start tick backfill, velocity and pawn tracking. The 14201 engine keeps its own renderer data and now also recognizes the recorded inspect button transition (bit 35) and waits through early deploy, following Chet's approach. A button release alone does not end an inspection.
+
+### Select an older map
+
+```powershell
+.\VersionUpgrade.exe map-version original.dem
+.\VersionUpgrade.exe original.dem --map-compat --verify -o playback.dem
+.\VersionUpgrade.exe verify playback.dem --map-compat
+.\VersionUpgrade.exe map-version upgraded.dem --source original.dem --game-dir "D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game" -o playback-from-existing.dem
+.\VersionUpgrade.exe map-version upgraded.dem --source-patch 14082 -o playback-from-known-patch.dem
+```
+
+Normal conversions keep their target header. Use `--map-compat` with single or batch conversion on either target to request the source patch's Workshop map when a mapping exists. Use `map-version` separately for receipts and upgraded trims. The playback copy keeps its modern signon protocol and uses the older header patch to drive CS2's lookup. Use `verify --map-compat` on playback copies. Ordinary verification requires matching protocols. Some tools identify demos from this header alone. Keep the normal converted demo for further processing.
+
+The default table comes from CS2 1.42.0.1, `maps/workshop_compatibility_versions.txt`. The lookup chooses the earliest listed cutoff at or above the original patch. For Train 14082 that means cutoff 14086 and item 3523194515. The `map-version --game-dir` command reads and CRC-checks the installed table instead. Without an original or explicit patch, the command reports the lookup for the file's current header. Build numbers alone cannot establish the original patch. Only use `--source` with the corresponding recording. The tool checks the map name but cannot prove match identity.
+
+Custom maps and add-ons are left alone. The converter never subscribes, downloads, or installs maps. CS2 may request an unavailable item. The table identifies a compatibility range and cannot guarantee the exact archive used during recording. Keep original recordings and the matching archived map when available.
+
+### Recover an inspection
+
+```powershell
+.\VersionUpgrade.exe repair-inspects upgraded.dem -o repaired.dem
+.\VersionUpgrade.exe verify repaired.dem --roundtrip-limit 2000
+```
+
+Use the standard 14201 output of an older fork conversion. Repair reads the retained player inputs and active item lifetimes, adds missing inspection states and timestamps, and checks the packet stream and events. It writes a new file only when it finds supported transitions. Apply any map adjustment afterwards. Files without usable inputs or entity history require the original. The exact legacy animation stream cannot be recovered from an upgraded demo.
+
+For HUD-free HLAE comparisons, use screen capture with `r_drawpanorama 1`, `cl_drawhud 0`, `crosshair 0`, `spec_show_xray 0`, and `mirv_streams record screen enabled 1`. The `beforeUi` stream omits the scope mask on CS2 1.42.0.1. Keep `mirv_fix demoClock 1` and check actual camera ticks.
+
+14201 still rejects ambiguous packets and unsafe writes across entity lifetimes. Try `--target 14155 --verify` with the original input, or convert the full recording before trimming. The two engines use different schemas and reconstruction strategies.
 
 # Technical overview
 

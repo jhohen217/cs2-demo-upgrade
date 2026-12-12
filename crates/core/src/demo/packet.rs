@@ -25,6 +25,7 @@ pub mod field {
 	pub const FILE_HEADER_SERVER_NAME: u32 = 3;
 	pub const FILE_HEADER_MAP_NAME: u32 = 5;
 	pub const FILE_HEADER_BUILD_NUM: u32 = 13;
+	pub const FILE_HEADER_SERVER_START_TICK: u32 = 15;
 	pub const FILE_INFO_PLAYBACK_TIME: u32 = 1;
 	pub const FILE_INFO_PLAYBACK_TICKS: u32 = 2;
 	pub const FILE_INFO_PLAYBACK_FRAMES: u32 = 3;

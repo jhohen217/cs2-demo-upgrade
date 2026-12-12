@@ -274,7 +274,7 @@ impl Checker {
 		self.report.merge(found);
 	}
 
-	fn finish(mut self) -> Report {
+	fn finish(mut self, map_pair: Option<(i32, i32)>) -> Report {
 		if self.report.header_protocol.is_none() {
 			self.report.error("no DEM_FileHeader".into());
 		}
@@ -283,6 +283,7 @@ impl Checker {
 		}
 		if let (Some(header), Some(server_info)) = (self.report.header_protocol, self.report.server_info_protocol)
 			&& header != server_info
+			&& map_pair != Some((header, server_info))
 		{
 			self.report.error(format!(
 				"header patch_version {header} != ServerInfo protocol {server_info}"
@@ -312,6 +313,16 @@ fn verify_slice(frames: &[Frame<'_>]) -> Report {
 }
 
 pub fn run(demo: &Demo<'_>) -> Report {
+	run_checked(demo, None)
+}
+
+/// The caller must validate this exact pair against the map compatibility table.
+/// All other structural and packet checks remain mandatory.
+pub fn run_for_map_copy(demo: &Demo<'_>, patch: i32, protocol: i32) -> Report {
+	run_checked(demo, Some((patch, protocol)))
+}
+
+fn run_checked(demo: &Demo<'_>, map_pair: Option<(i32, i32)>) -> Report {
 	let mut checker = Checker::new(demo);
 	#[cfg(not(target_arch = "wasm32"))]
 	{
@@ -334,9 +345,9 @@ pub fn run(demo: &Demo<'_>) -> Report {
 			for rep in reports {
 				checker.add(rep);
 			}
-			return checker.finish();
+			return checker.finish(map_pair);
 		}
 	}
 	checker.add(verify_slice(&demo.frames));
-	checker.finish()
+	checker.finish(map_pair)
 }

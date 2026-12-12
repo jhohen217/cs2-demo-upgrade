@@ -1,5 +1,6 @@
 mod io_ops;
 mod json_out;
+mod map_version;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -39,6 +40,9 @@ const VERSION: &str = concat!(
 	args_conflicts_with_subcommands = true
 )]
 struct Cli {
+	/// Request a compatible Workshop map in converted playback copies (requires Steam access).
+	#[arg(long, conflicts_with = "out")]
+	map_compat: bool,
 	#[command(subcommand)]
 	command: Option<Command>,
 
@@ -123,6 +127,7 @@ enum Target {
 
 #[derive(Clone, Copy)]
 struct ConvertOptions<'ctx> {
+	map_compat: bool,
 	target: Target,
 	verify: Verify,
 	threads: usize,
@@ -146,6 +151,7 @@ impl ConvertOptions<'_> {
 			std::num::NonZeroUsize::get,
 		);
 		Self {
+			map_compat: cli.map_compat,
 			target: cli.target,
 			verify: if cli.verify { Verify::On } else { Verify::Off },
 			threads,
@@ -198,6 +204,14 @@ fn batch_worker_count(target: Target, threads: usize, jobs_len: usize) -> usize 
 
 #[derive(Subcommand)]
 enum Command {
+	/// Recover inspect animations from retained inputs in a previous 14201 conversion
+	RepairInspects {
+		demo: PathBuf,
+		#[arg(short, long)]
+		output: PathBuf,
+	},
+	/// Resolve historical map selection, optionally creating a separate playback copy
+	MapVersion(map_version::Args),
 	/// Structurally check an existing demo without converting it
 	Verify {
 		#[arg(value_name = "DEMO")]
@@ -205,15 +219,26 @@ enum Command {
 		/// Additionally roundtrip-check up to N packets with DemoWriter
 		#[arg(long)]
 		roundtrip_limit: Option<usize>,
+		/// Accept a source map header only for a verified compatibility mapping
+		#[arg(long, conflicts_with = "roundtrip_limit")]
+		map_compat: bool,
+		/// Use the installed Workshop compatibility table for this check
+		#[arg(long, requires = "map_compat")]
+		game_dir: Option<PathBuf>,
 	},
 	/// Trim a round, round range, or tick window, optionally upgrading it to 14201
 	Trim(demo_writer::TrimArgs),
 }
 
-fn run_verify(path: &Path) -> Result<()> {
+fn run_verify(path: &Path, map_compat: bool, game_dir: Option<&Path>) -> Result<()> {
 	let map = map_file(path)?;
 	let demo = Demo::parse(&map).with_context(|| format!("parse {}", path.display()))?;
-	let report = verify::run(&demo);
+	let report = if map_compat {
+		let (patch, protocol) = map_version::playback_pair(path, game_dir)?;
+		verify::run_for_map_copy(&demo, patch, protocol)
+	} else {
+		verify::run(&demo)
+	};
 	println!(
 		"frames {}, packets {}, net messages {}",
 		report.frames, report.packets, report.messages
@@ -331,6 +356,9 @@ fn convert_demo(
 	let map = map_file(input_path)?;
 	let demo = Demo::parse(&map).with_context(|| format!("parse {}", input_path.display()))?;
 
+	if let Some(server) = map_version::server(&demo)? {
+		anyhow::ensure!(server as i32 == demo::patch_version(&demo)?, "header and server protocol differ. Use the original input instead of a map playback copy");
+	}
 	let total_start = Instant::now();
 	let (partial, file) = PartialFile::create(out_path)?;
 	let writer = BufWriter::with_capacity(256 * 1024, file);
@@ -361,6 +389,10 @@ fn convert_demo(
 		None
 	};
 
+	let mut warnings = collect_warnings(&report);
+	if options.map_compat && report.patch_from != report.patch_to as i32 {
+		warnings.extend(map_version::apply(input_path, partial.path())?);
+	}
 	partial.commit()?;
 	let total_elapsed = total_start.elapsed();
 
@@ -369,7 +401,7 @@ fn convert_demo(
 		bytes_out: report.bytes_out,
 		patch_from: report.patch_from,
 		patch_to: report.patch_to as i32,
-		warnings: collect_warnings(&report),
+		warnings,
 		legacy_report: Some(report),
 		current_stages: None,
 		convert_elapsed,
@@ -416,7 +448,7 @@ fn convert_current(
 			&owned_ctx
 		}
 	};
-	let staged = if options.verify == Verify::On {
+	let staged = if options.verify == Verify::On || options.map_compat {
 		let parent = match out_path.parent() {
 			Some(p) if !p.as_os_str().is_empty() => p,
 			_ => Path::new("."),
@@ -455,8 +487,19 @@ fn convert_current(
 			.num_threads(options.threads)
 			.build()?
 			.install(convert)
-	}?;
+	}
+	.map_err(|error| {
+		// Inspect the signon only on failure, keeping the normal 14201 path single pass.
+		if map_version::is_playback_copy(input_path) {
+			error.context("map playback copy already converted. Use the original recording for conversion")
+		} else if error.to_string().contains("targets a create/delete entry") {
+			error.context("cannot safely rewrite this entity lifetime. Try --target 14155 on the original input")
+		} else {
+			error
+		}
+	})?;
 	let convert_elapsed = total_start.elapsed();
+	let mut warnings = Vec::new();
 	let verify_elapsed = if let Some(temp_path) = staged {
 		let verify_start = Instant::now();
 		// Drop the mapping before persisting so Windows does not reject renaming the temp file.
@@ -470,6 +513,9 @@ fn convert_current(
 			}
 		}
 		let elapsed = verify_start.elapsed();
+		if options.map_compat && meta.source_protocol < AG2_PROTOCOL_CUTOFF {
+			warnings.extend(map_version::apply(input_path, &temp_path)?);
+		}
 		temp_path
 			.persist(out_path)
 			.map_err(|err| err.error)
@@ -483,7 +529,6 @@ fn convert_current(
 	} else {
 		TARGET_PROTOCOL
 	};
-	let mut warnings = Vec::new();
 	if let Some(stages) = &meta.stages
 		&& let Some(err) = &stages.render_gate_error
 	{
@@ -992,11 +1037,24 @@ fn run_receipts(cli: &Cli, out: &Path) -> Result<()> {
 fn run(cli: Cli) -> Result<ExitCode> {
 	if let Some(command) = cli.command {
 		match command {
-			Command::Verify { demo, roundtrip_limit } => {
+			Command::RepairInspects { demo, output } => {
+				ensure_distinct_output(&demo, &output)?;
+				anyhow::ensure!(!output.exists(), "output already exists");
+				let data = map_file(&demo)?;
+				let (repaired, count) = demo_writer::upgrader::repair::repair_inspects(&data)?;
+				let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+				std::fs::create_dir_all(parent)?;
+				let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+				tmp.write_all(&repaired)?;
+				tmp.persist_noclobber(&output)?;
+				println!("Restored {count} inspection starts in {}", output.display());
+			}
+			Command::MapVersion(args) => map_version::run(&args)?,
+			Command::Verify { demo, roundtrip_limit, map_compat, game_dir } => {
 				if let Some(limit) = roundtrip_limit {
 					demo_writer::verify_demo_file(&demo, limit)?;
 				}
-				run_verify(&demo)?;
+				run_verify(&demo, map_compat, game_dir.as_deref())?;
 			}
 			Command::Trim(args) => demo_writer::run_trim(&args)?,
 		}

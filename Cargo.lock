@@ -251,10 +251,11 @@ dependencies = [
 
 [[package]]
 name = "cs2-demo-upgrade"
-version = "1.2.2"
+version = "1.2.4"
 dependencies = [
  "anyhow",
  "clap",
+ "crc32fast",
  "cs2-demo-upgrade-core",
  "demo-writer",
  "memmap2",
@@ -268,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "cs2-demo-upgrade-core"
-version = "1.2.2"
+version = "1.2.4"
 dependencies = [
  "anyhow",
  "base64",
@@ -280,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "cs2-demo-upgrade-wasm"
-version = "1.2.2"
+version = "1.2.4"
 dependencies = [
  "cs2-demo-upgrade-core",
  "js-sys",
@@ -373,7 +374,7 @@ dependencies = [
 
 [[package]]
 name = "extract-ref"
-version = "1.2.2"
+version = "1.2.4"
 dependencies = [
  "anyhow",
  "base64",

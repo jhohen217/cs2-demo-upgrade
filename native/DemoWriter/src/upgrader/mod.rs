@@ -4,6 +4,7 @@ pub mod assets;
 pub mod effects;
 pub(crate) mod embedded;
 pub mod pipeline;
+pub mod repair;
 pub mod schema;
 pub mod wire;
 

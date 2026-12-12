@@ -10,7 +10,9 @@ use crate::convert::common::{BaselinePair, get_or_init_once, patch_file_header, 
 use crate::convert::field_ops;
 use crate::convert::manifest;
 use crate::convert::pipeline::{Stage, StageAction, StreamFrame};
-use crate::convert::port_14089::entity_patch::{NativeExtras, OutputVerifier, patch_silenced_shot};
+use crate::convert::port_14089::entity_patch::{
+	NativeExtras, OutputVerifier, RoundLifecycleTracker, patch_silenced_shot,
+};
 use crate::convert::port_14089::pawn_state::PawnVelocityTracker;
 use crate::convert::port_14089::weapon_anim::WeaponAnimTracker;
 use crate::convert::resource::{self, PawnAppearanceTracker};
@@ -97,6 +99,7 @@ pub(crate) struct Port14089<'a> {
 	pawn_velocity: PawnVelocityTracker<'a>,
 	pawn_appearance: PawnAppearanceTracker<'a>,
 	native_extras: NativeExtras<'a>,
+	round_lifecycle: RoundLifecycleTracker<'a>,
 	output_verifier: OutputVerifier<'a>,
 	verify: Verify,
 	source_classes: EntityClasses,
@@ -148,6 +151,7 @@ impl<'a> Port14089<'a> {
 			pawn_velocity: PawnVelocityTracker::new(source_schema, source_named, &target.named)?,
 			pawn_appearance,
 			native_extras: NativeExtras::new(source_named, &target.named)?,
+			round_lifecycle: RoundLifecycleTracker::new(source_named, &target.schema, &target.named)?,
 			output_verifier: OutputVerifier::new(
 				&target.schema,
 				&target.named,
@@ -168,7 +172,7 @@ impl<'a> Port14089<'a> {
 	}
 
 	fn patch_file_header(&mut self, data: &[u8]) -> Result<Vec<u8>> {
-		let patched = patch_file_header(data, TARGET_PATCH, self.target.reference.build_num)?;
+		let patched = patch_file_header(data, TARGET_PATCH, self.target.reference.build_num, None)?;
 		self.headers_patched += 1;
 		Ok(patched)
 	}
@@ -236,8 +240,13 @@ impl<'a> Port14089<'a> {
 		})
 	}
 
-	fn rewrite_snapshot(&mut self, bytes: &[u8]) -> Result<Vec<u8>> {
-		string_tables::rewrite_snapshot(bytes, false, &[], |k, v| self.convert_baseline_entry(k, v, false))
+	fn rewrite_snapshot(&mut self, bytes: &[u8], linear: bool) -> Result<Vec<u8>> {
+		let mut baselines = std::mem::take(&mut self.baselines);
+		let result = string_tables::rewrite_snapshot(bytes, linear.then_some(&mut baselines), false, &[], |k, v| {
+			self.convert_baseline_entry(k, v, false)
+		});
+		self.baselines = baselines;
+		result
 	}
 
 	fn port_packet_frame(&mut self, frame: &mut StreamFrame<'_>, timings: &mut StageTimings) -> Result<Vec<u8>> {
@@ -247,7 +256,7 @@ impl<'a> Port14089<'a> {
 		let mut data = frame.take_or_decompress()?;
 		timings.add_decompress(t_dec);
 		if is_full_packet && let Some(snapshot_bytes) = pb::get_bytes(&data, field::FULL_PACKET_STRING_TABLE)? {
-			let patched = self.rewrite_snapshot(snapshot_bytes)?;
+			let patched = self.rewrite_snapshot(snapshot_bytes, false)?;
 			data = pb::set_bytes(&data, field::FULL_PACKET_STRING_TABLE, &patched)?.0;
 		}
 
@@ -351,7 +360,8 @@ impl<'a> Port14089<'a> {
 		let moved_pawns = if is_full_packet {
 			Vec::new()
 		} else {
-			self.pawn_velocity.observe_packet(&kept, self.server_tick)?
+			self.pawn_velocity
+				.observe_packet(&kept, live_source, self.server_tick)?
 		};
 
 		// 3. Map kept entity fields onto the 14089 schema and apply per-entity fixups in place.
@@ -364,6 +374,8 @@ impl<'a> Port14089<'a> {
 					self.pawn_appearance
 						.apply_to_entity(entry.index, new_class, fields, true, is_full_packet)?;
 					self.native_extras.apply_to_entity(new_class, fields);
+					self.round_lifecycle
+						.apply_to_entity(new_class, fields, true, is_full_packet)?;
 				}
 				Command::Update { fields, .. } => {
 					let old_class = live_source
@@ -373,6 +385,8 @@ impl<'a> Port14089<'a> {
 					self.pawn_appearance
 						.apply_to_entity(entry.index, new_class, fields, false, is_full_packet)?;
 					self.native_extras.apply_to_entity(new_class, fields);
+					self.round_lifecycle
+						.apply_to_entity(new_class, fields, false, is_full_packet)?;
 				}
 				_ => {}
 			}
@@ -477,7 +491,7 @@ impl Stage for Port14089<'_> {
 				self.class_infos_replaced += 1;
 				Ok(StageAction::Replace(self.target.reference.class_info.clone()))
 			}
-			cmd::STRING_TABLES => Ok(StageAction::Replace(self.rewrite_snapshot(frame.data()?)?)),
+			cmd::STRING_TABLES => Ok(StageAction::Replace(self.rewrite_snapshot(frame.data()?, true)?)),
 			cmd::PACKET | cmd::SIGNON_PACKET | cmd::FULL_PACKET => {
 				Ok(StageAction::Replace(self.port_packet_frame(frame, timings)?))
 			}

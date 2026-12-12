@@ -1,4 +1,4 @@
-use crate::codec::{Command, Entry, FieldValue, Path, QfEncoder, QuantizedFloat, Schema};
+use crate::codec::{Command, EntityClasses, Entry, FieldValue, Path, QfEncoder, QuantizedFloat, Schema};
 use crate::convert::field_ops::{self, FieldEditor};
 use crate::convert::schema_map::{NamedSchema, PAWN_CLASS_NAME};
 use anyhow::{Context, Result};
@@ -105,7 +105,12 @@ impl<'a> PawnVelocityTracker<'a> {
 		Ok(updated)
 	}
 
-	pub(super) fn observe_packet(&mut self, entries: &[Entry], server_tick: u32) -> Result<Vec<(i32, [f32; 3])>> {
+	pub(super) fn observe_packet(
+		&mut self,
+		entries: &[Entry],
+		classes: &EntityClasses,
+		server_tick: u32,
+	) -> Result<Vec<(i32, [f32; 3])>> {
 		let mut changed = Vec::new();
 		let mut active_this_tick = HashSet::new();
 
@@ -165,9 +170,16 @@ impl<'a> PawnVelocityTracker<'a> {
 		}
 
 		for (&entity_index, motion) in &mut self.pawns {
-			if !active_this_tick.contains(&entity_index) && motion.velocity != [0.0; 3] {
+			if active_this_tick.contains(&entity_index) {
+				continue;
+			}
+			if classes.is_out_of_pvs(entity_index) {
 				motion.velocity = [0.0; 3];
-				motion.last_sample = Some((server_tick, motion.world_position()));
+				continue;
+			}
+			motion.last_sample = Some((server_tick, motion.world_position()));
+			if motion.velocity != [0.0; 3] {
+				motion.velocity = [0.0; 3];
 				changed.push((entity_index, [0.0; 3]));
 			}
 		}

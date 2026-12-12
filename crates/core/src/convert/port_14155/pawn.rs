@@ -216,16 +216,54 @@ impl PawnPaths {
 #[derive(Clone, Default)]
 pub(super) struct PawnBaseline {
 	pub(super) life_state: u32,
-	pub(super) team: u8,
-	pub(super) flags: u32,
-	pub(super) move_type: u64,
-	pub(super) duck_amount: f32,
-	pub(super) is_walking: bool,
-	pub(super) is_defusing: bool,
-	pub(super) is_scoped: bool,
-	pub(super) flash_duration: f32,
-	pub(super) flash_max_alpha: f32,
+	team: u8,
+	flags: u32,
+	move_type: u64,
+	cell: [f32; 3],
+	pos: [f32; 3],
+	duck_amount: f32,
+	is_walking: bool,
+	is_defusing: bool,
+	is_scoped: bool,
+	flash_duration: f32,
+	flash_max_alpha: f32,
 	pub(super) active_weapon_handle: Option<u32>,
+}
+
+impl PawnBaseline {
+	pub(super) fn from_fields(schema: &Schema, pp: &PawnPaths, fields: &[FieldValue]) -> Result<Self> {
+		let d = &pp.dec;
+		let mut base = Self::default();
+		for f in fields {
+			match f.path {
+				p if p == pp.life_state => base.life_state = decode_u32_with(d.life_state, schema, &f.value)?,
+				p if p == pp.team => base.team = decode_u32_with(d.team, schema, &f.value)? as u8,
+				p if p == pp.flags => base.flags = decode_u32_with(d.flags, schema, &f.value)?,
+				p if p == pp.move_type => base.move_type = decode_u64_with(d.move_type, schema, &f.value)?,
+				p if p == pp.cell_x => base.cell[0] = decode_u32_with(d.cell_x, schema, &f.value)? as f32,
+				p if p == pp.cell_y => base.cell[1] = decode_u32_with(d.cell_y, schema, &f.value)? as f32,
+				p if p == pp.cell_z => base.cell[2] = decode_u32_with(d.cell_z, schema, &f.value)? as f32,
+				p if p == pp.pos_x => base.pos[0] = decode_f32_with(d.pos_x, schema, &f.value)?,
+				p if p == pp.pos_y => base.pos[1] = decode_f32_with(d.pos_y, schema, &f.value)?,
+				p if p == pp.pos_z => base.pos[2] = decode_f32_with(d.pos_z, schema, &f.value)?,
+				p if p == pp.duck_amount => base.duck_amount = decode_f32_with(d.duck_amount, schema, &f.value)?,
+				p if p == pp.is_walking => base.is_walking = decode_u32_with(d.is_walking, schema, &f.value)? != 0,
+				p if p == pp.is_defusing => base.is_defusing = decode_u32_with(d.is_defusing, schema, &f.value)? != 0,
+				p if p == pp.is_scoped => base.is_scoped = decode_u32_with(d.is_scoped, schema, &f.value)? != 0,
+				p if p == pp.flash_duration => {
+					base.flash_duration = decode_f32_with(d.flash_duration, schema, &f.value)?
+				}
+				p if p == pp.flash_max_alpha => {
+					base.flash_max_alpha = decode_f32_with(d.flash_max_alpha, schema, &f.value)?;
+				}
+				p if p == pp.active_weapon => {
+					base.active_weapon_handle = field_ops::read_entity_handle(&f.value).map(|(h, _)| h);
+				}
+				_ => {}
+			}
+		}
+		Ok(base)
+	}
 }
 
 pub(super) struct PawnState {
@@ -305,8 +343,8 @@ impl PawnState {
 			prev_rotation_yaw: 0.0,
 			rotation_init: false,
 			vel: [0.0; 3],
-			cell: [0.0; 3],
-			pos: [0.0; 3],
+			cell: base.cell,
+			pos: base.pos,
 			prev_origin: [0.0; 3],
 			origin_init: false,
 			duck_amount: base.duck_amount,

@@ -94,39 +94,7 @@ impl Ag2Tracker {
 		fields: &[FieldValue],
 	) -> Result<()> {
 		if class_id == self.pawn_paths.pawn_class {
-			let pp = &self.pawn_paths;
-			let mut base = PawnBaseline::default();
-			for f in fields {
-				match f.path {
-					p if p == pp.life_state => base.life_state = field_ops::decode_u32(schema, class_id, &p, &f.value)?,
-					p if p == pp.team => base.team = field_ops::decode_u32(schema, class_id, &p, &f.value)? as u8,
-					p if p == pp.flags => base.flags = field_ops::decode_u32(schema, class_id, &p, &f.value)?,
-					p if p == pp.move_type => base.move_type = field_ops::decode_u64(schema, class_id, &p, &f.value)?,
-					p if p == pp.duck_amount => {
-						base.duck_amount = field_ops::decode_f32(schema, class_id, &p, &f.value)?
-					}
-					p if p == pp.is_walking => {
-						base.is_walking = field_ops::decode_u32(schema, class_id, &p, &f.value)? != 0;
-					}
-					p if p == pp.is_defusing => {
-						base.is_defusing = field_ops::decode_u32(schema, class_id, &p, &f.value)? != 0;
-					}
-					p if p == pp.is_scoped => {
-						base.is_scoped = field_ops::decode_u32(schema, class_id, &p, &f.value)? != 0;
-					}
-					p if p == pp.flash_duration => {
-						base.flash_duration = field_ops::decode_f32(schema, class_id, &p, &f.value)?;
-					}
-					p if p == pp.flash_max_alpha => {
-						base.flash_max_alpha = field_ops::decode_f32(schema, class_id, &p, &f.value)?;
-					}
-					p if p == pp.active_weapon => {
-						base.active_weapon_handle = field_ops::read_entity_handle(&f.value).map(|(h, _)| h);
-					}
-					_ => {}
-				}
-			}
-			self.pawn_baseline = base;
+			self.pawn_baseline = PawnBaseline::from_fields(schema, &self.pawn_paths, fields)?;
 			return Ok(());
 		}
 
