@@ -281,7 +281,7 @@ fn check_table_stream(
 	)
 }
 
-pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
+pub fn check_layout(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 	let header = out
 		.first(cmd::FILE_HEADER)
 		.context("output has no DEM_FileHeader")?
@@ -328,16 +328,63 @@ pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 	}
 	ensure!(out_iter.next().is_none(), "output has extra frames");
 
-	let schema = Schema::from_demo(out)?;
-	let named = NamedSchema::from_schema(&schema)?;
+	Ok(())
+}
+
+/// Check the decoded payloads and the final header, schema and frame sequence.
+pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
+	check_layout(src, out)?;
+	check_payloads(|visit| {
+		for frame in &out.frames {
+			visit(frame)?;
+		}
+		Ok(())
+	})
+}
+
+/// Read the contiguous prefix written before the writer seeks back to patch the header.
+/// A short final block can be the original opaque trailer. Check the exact frame count
+/// and the finalized header separately after the writer has closed.
+pub fn check_stream(mut input: impl std::io::Read) -> Result<usize> {
+	use crate::demo::frame::{HEADER_LEN, read_frame};
+	input.read_exact(&mut [0; HEADER_LEN])?;
+	let mut count = 0;
+	let mut buf = Vec::new();
+	let mut block = vec![0u8; 256 * 1024];
+	check_payloads(|visit| {
+		loop {
+			let n = input.read(&mut block)?;
+			if n == 0 {
+				break;
+			}
+			buf.extend_from_slice(&block[..n]);
+			let mut offset = 0;
+			while let Some((frame, end)) = read_frame(&buf, offset, count) {
+				visit(&frame)?;
+				count += 1;
+				offset = end;
+			}
+			buf.drain(..offset);
+		}
+		Ok(())
+	})?;
+	Ok(count)
+}
+
+fn check_payloads(feed: impl FnOnce(&mut dyn FnMut(&demo::Frame<'_>) -> Result<()>) -> Result<()>) -> Result<()> {
+	// check_layout requires an exact match of both schema frames with this target.
+	let target = TargetBundle::get()?;
+	let schema = &target.schema;
+	let named = &target.named;
 	let pawn_class_id = named
 		.class_id(PAWN_CLASS_NAME)
 		.context("output schema lacks CCSPlayerPawn")?;
-	let recipe_paths = RecipePaths::resolve(&named, pawn_class_id)?;
+	let recipe_paths = RecipePaths::resolve(named, pawn_class_id)?;
 	let expected_tables = [&target.anim_task_types, &target.anim_asset_data];
 	let mut is_model_field: FastMap<(u32, Path), bool> = FastMap::default();
 	let mut weapon_h_seq: FastMap<u32, Option<Path>> = FastMap::default();
 	let mut live_classes = EntityClasses::default();
+	let mut scratch = codec::DecodeScratch::default();
 	let mut live_recipes: BTreeMap<i32, PawnRecipeState> = BTreeMap::new();
 	let mut tables: Vec<TableFormat> = Vec::new();
 	let mut seek_table: Option<SeekTable> = None;
@@ -346,12 +393,11 @@ pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 	let mut any_pawn_created = false;
 	let mut any_recipes_validated = false;
 
-	for frame in &out.frames {
+	feed(&mut |frame| {
 		let ctx = || frame.describe();
 		match frame.cmd {
 			cmd::STRING_TABLES => {
-				check_snapshot(&schema, &named, &mut weapon_h_seq, &frame.data()?, &expected_tables)
-					.with_context(ctx)?;
+				check_snapshot(schema, named, &mut weapon_h_seq, &frame.data()?, &expected_tables).with_context(ctx)?;
 			}
 			cmd::SPAWN_GROUPS => {
 				let data = frame.data()?;
@@ -373,7 +419,7 @@ pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 				let is_full_packet = frame.cmd == cmd::FULL_PACKET;
 				let data = frame.data()?;
 				if is_full_packet && let Some(st_bytes) = pb::get_bytes(&data, field::FULL_PACKET_STRING_TABLE)? {
-					let snap = check_snapshot(&schema, &named, &mut weapon_h_seq, st_bytes, &expected_tables)
+					let snap = check_snapshot(schema, named, &mut weapon_h_seq, st_bytes, &expected_tables)
 						.with_context(ctx)?;
 					seek_table = SeekTable::from_snapshot(frame.tick_i32(), &snap);
 				}
@@ -431,8 +477,8 @@ pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 								}
 							}
 							check_table_stream(
-								&schema,
-								&named,
+								schema,
+								named,
 								&mut weapon_h_seq,
 								&table_data,
 								count,
@@ -442,14 +488,14 @@ pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 							.with_context(ctx)?;
 							tables.push(fmt);
 						}
-						msg::SVC_UPDATE_STRING_TABLE if !is_full_packet => {
+						msg::SVC_UPDATE_STRING_TABLE => {
 							let (table_id, table_data, count) = string_tables::decode_update_data(&message.payload)?;
 							let fmt = usize::try_from(table_id)
 								.ok()
 								.and_then(|id| tables.get(id))
 								.context("update of unknown string table")?
 								.clone();
-							check_table_stream(&schema, &named, &mut weapon_h_seq, table_data, count, &fmt, &[])
+							check_table_stream(schema, named, &mut weapon_h_seq, table_data, count, &fmt, &[])
 								.with_context(ctx)?;
 							if fmt.name == INSTANCE_BASELINE_TABLE
 								&& let Some(seek) = &mut seek_table
@@ -464,8 +510,13 @@ pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 								std::mem::take(&mut live_classes)
 							};
 							let before_pvs = (!is_full_packet).then(|| state.clone());
-							let decoded = field_ops::decode_packet_entities(&schema, &mut state, &message.payload)
-								.with_context(ctx)?;
+							let decoded = field_ops::decode_packet_entities_cached(
+								schema,
+								&mut state,
+								&message.payload,
+								&mut scratch,
+							)
+							.with_context(ctx)?;
 							if let Some(before) = &before_pvs {
 								ensure!(
 									before.first_out_of_pvs(&decoded.entries).is_none(),
@@ -530,7 +581,7 @@ pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 								if class_id == pawn_class_id {
 									let validated = if is_full_packet {
 										PawnRecipeState::default()
-											.apply_and_validate(&schema, pawn_class_id, &recipe_paths, fields)
+											.apply_and_validate(schema, pawn_class_id, &recipe_paths, fields)
 											.with_context(|| format!("{}: pawn {}", ctx(), entry.index))?
 									} else {
 										if is_create {
@@ -539,12 +590,12 @@ pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 										live_recipes
 											.entry(entry.index)
 											.or_default()
-											.apply_and_validate(&schema, pawn_class_id, &recipe_paths, fields)
+											.apply_and_validate(schema, pawn_class_id, &recipe_paths, fields)
 											.with_context(|| format!("{}: pawn {}", ctx(), entry.index))?
 									};
 									any_recipes_validated |= validated;
 								}
-								if let Some(h_seq) = weapon_h_seq_for(&schema, &named, &mut weapon_h_seq, class_id) {
+								if let Some(h_seq) = weapon_h_seq_for(schema, named, &mut weapon_h_seq, class_id) {
 									ensure!(
 										!fields.iter().any(|f| f.path == h_seq),
 										"{}: weapon {} still contains m_animationController/m_hSequence",
@@ -582,7 +633,8 @@ pub fn check_output(src: &Demo<'_>, out: &Demo<'_>) -> Result<()> {
 			}
 			_ => {}
 		}
-	}
+		Ok(())
+	})?;
 
 	ensure!(
 		signon_anim_tasks_created,

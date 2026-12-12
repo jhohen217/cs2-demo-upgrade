@@ -2,7 +2,7 @@ use super::effects::{self, EffectEmitter, GameEventTracker, PlayerHurtEvent};
 use super::tracker::Ag2Tracker;
 use super::{SCHEMA_RULES, TARGET_PATCH};
 use crate::assets::{self, Remap14155};
-use crate::codec::{self, Bits, Command, EntityClasses, Entry, FieldValue, Path, Schema, Value};
+use crate::codec::{self, Bits, Command, DecodeScratch, EntityClasses, Entry, FieldValue, Path, Schema, Value};
 use crate::convert::Verify;
 use crate::convert::bench::{StageTimings, Timer};
 use crate::convert::common::{
@@ -235,6 +235,7 @@ pub(crate) struct Port14155<'a> {
 	verify: Verify,
 	pub(super) source_classes: EntityClasses,
 	pub(super) output_classes: EntityClasses,
+	pub(super) decode_scratch: DecodeScratch,
 	pub(super) server_tick: u32,
 	headers_patched: usize,
 	server_infos_patched: usize,
@@ -286,6 +287,7 @@ impl<'a> Port14155<'a> {
 			verify,
 			source_classes: EntityClasses::default(),
 			output_classes: EntityClasses::default(),
+			decode_scratch: DecodeScratch::default(),
 			server_tick: 0,
 			headers_patched: 0,
 			server_infos_patched: 0,
@@ -586,10 +588,10 @@ impl<'a> Port14155<'a> {
 		})
 	}
 
-	fn rewrite_snapshot(&mut self, bytes: &[u8], linear: bool) -> Result<Vec<u8>> {
+	fn rewrite_snapshot(&mut self, bytes: &[u8]) -> Result<Vec<u8>> {
 		let refs = [&self.target.anim_task_types, &self.target.anim_asset_data];
 		let mut baselines = std::mem::take(&mut self.baselines);
-		let result = string_tables::rewrite_snapshot(bytes, linear.then_some(&mut baselines), true, &refs, |k, v| {
+		let result = string_tables::rewrite_snapshot(bytes, Some(&mut baselines), true, &refs, |k, v| {
 			self.convert_baseline_entry(k, v, false)
 		});
 		self.baselines = baselines;
@@ -597,6 +599,19 @@ impl<'a> Port14155<'a> {
 	}
 
 	fn port_packet_frame(&mut self, frame: &mut StreamFrame<'_>, timings: &mut StageTimings) -> Result<Vec<u8>> {
+		// A seek snapshot can itself be followed by sparse table updates inside
+		// the same packet. Translate both with one private copy of the slot map.
+		// Never let those updates replace the linear stream's table state.
+		if frame.cmd() != cmd::FULL_PACKET {
+			return self.rewrite_packet_frame(frame, timings);
+		}
+		let linear = self.baselines.clone();
+		let result = self.rewrite_packet_frame(frame, timings);
+		self.baselines = linear;
+		result
+	}
+
+	fn rewrite_packet_frame(&mut self, frame: &mut StreamFrame<'_>, timings: &mut StageTimings) -> Result<Vec<u8>> {
 		let frame_cmd = frame.cmd();
 		let frame_index = frame.index();
 		let is_full_packet = frame_cmd == cmd::FULL_PACKET;
@@ -604,7 +619,7 @@ impl<'a> Port14155<'a> {
 		let mut data = frame.take_or_decompress()?;
 		timings.add_decompress(t_dec);
 		if is_full_packet && let Some(snapshot_bytes) = pb::get_bytes(&data, field::FULL_PACKET_STRING_TABLE)? {
-			let patched = self.rewrite_snapshot(snapshot_bytes, false)?;
+			let patched = self.rewrite_snapshot(snapshot_bytes)?;
 			data = pb::set_bytes(&data, field::FULL_PACKET_STRING_TABLE, &patched)?.0;
 		}
 
@@ -630,13 +645,12 @@ impl<'a> Port14155<'a> {
 					let tag = manifest_field_for(msg_type).unwrap();
 					self.rewrite_manifest_field(&message.payload, tag)?
 				}
-				msg::SVC_CLEAR_ALL_STRING_TABLES | msg::SVC_CREATE_STRING_TABLE | msg::SVC_UPDATE_STRING_TABLE
-					if !is_full_packet =>
-				{
+				msg::SVC_CLEAR_ALL_STRING_TABLES | msg::SVC_CREATE_STRING_TABLE | msg::SVC_UPDATE_STRING_TABLE => {
 					let refs = [&self.target.anim_task_types, &self.target.anim_asset_data];
 					let mut baselines = std::mem::take(&mut self.baselines);
-					let result =
-						baselines.rewrite_message(message, true, &refs, |k, v| self.convert_baseline_entry(k, v, true));
+					let result = baselines.rewrite_message(message, true, &refs, |k, v| {
+						self.convert_baseline_entry(k, v, !is_full_packet)
+					});
 					self.baselines = baselines;
 					result?
 				}
@@ -648,6 +662,7 @@ impl<'a> Port14155<'a> {
 				}
 				msg::SVC_PACKET_ENTITIES => Some(self.port_entity_message(
 					message,
+					frame.entities.take(),
 					is_full_packet,
 					&mut live_source,
 					&mut extra_msgs,
@@ -692,6 +707,7 @@ impl<'a> Port14155<'a> {
 	fn port_entity_message(
 		&mut self,
 		message: &NetMessage,
+		carried: Option<codec::Decoded>,
 		is_full_packet: bool,
 		live_source: &mut EntityClasses,
 		extra_msgs: &mut Vec<NetMessage>,
@@ -699,7 +715,13 @@ impl<'a> Port14155<'a> {
 	) -> Result<Vec<u8>> {
 		let before_classes = self.has_dropped_classes.then(|| live_source.clone());
 		let t_edec = Timer::start();
-		let decoded = field_ops::decode_packet_entities(self.source_schema, live_source, &message.payload)?;
+		let decoded = field_ops::take_or_decode_entities(
+			carried,
+			self.source_schema,
+			live_source,
+			&message.payload,
+			&mut self.decode_scratch,
+		)?;
 		timings.add_entity_decode(t_edec);
 
 		let t_map = Timer::start();
@@ -849,7 +871,7 @@ impl Stage for Port14155<'_> {
 				self.class_infos_replaced += 1;
 				Ok(StageAction::Replace(self.target.class_info.clone()))
 			}
-			cmd::STRING_TABLES => Ok(StageAction::Replace(self.rewrite_snapshot(frame.data()?, true)?)),
+			cmd::STRING_TABLES => Ok(StageAction::Replace(self.rewrite_snapshot(frame.data()?)?)),
 			cmd::SPAWN_GROUPS => match self.rewrite_spawn_groups(frame.data()?)? {
 				Some(bytes) => Ok(StageAction::Replace(bytes)),
 				None => Ok(StageAction::Pass),

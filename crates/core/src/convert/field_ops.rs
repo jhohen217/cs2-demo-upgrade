@@ -1,6 +1,8 @@
 #![cfg_attr(not(feature = "pack-assets"), allow(dead_code))]
 
-use crate::codec::{self, Bits, Command, Decoded, Decoder, EntityClasses, Entry, FieldValue, Path, Schema, Value};
+use crate::codec::{
+	self, Bits, Command, DecodeScratch, Decoded, Decoder, EntityClasses, Entry, FieldValue, Path, Schema, Value,
+};
 use crate::demo::packet::field;
 use crate::demo::pb;
 use anyhow::{Result, bail, ensure};
@@ -12,6 +14,16 @@ pub fn decode_packet_entities_with_pvs(
 	schema: &Schema,
 	classes: &mut EntityClasses,
 	payload: &[u8],
+) -> Result<(Decoded, bool)> {
+	let mut scratch = DecodeScratch::default();
+	decode_packet_entities_with_pvs_cached(schema, classes, payload, &mut scratch)
+}
+
+pub(crate) fn decode_packet_entities_with_pvs_cached(
+	schema: &Schema,
+	classes: &mut EntityClasses,
+	payload: &[u8],
+	scratch: &mut DecodeScratch,
 ) -> Result<(Decoded, bool)> {
 	let mut data: &[u8] = &[];
 	let mut updated_entries = 0i32;
@@ -37,8 +49,34 @@ pub fn decode_packet_entities_with_pvs(
 			_ => {}
 		}
 	}
-	let decoded = codec::decode_entity_data(schema, classes, data, updated_entries, has_pvs)?;
+	let decoded = codec::decode_entity_data_with_scratch(schema, classes, data, updated_entries, has_pvs, scratch)?;
 	Ok((decoded, has_pvs))
+}
+
+#[cfg(feature = "pack-assets")]
+pub(crate) fn take_or_decode_entities(
+	carried: Option<Decoded>,
+	schema: &Schema,
+	classes: &mut EntityClasses,
+	payload: &[u8],
+	scratch: &mut DecodeScratch,
+) -> Result<Decoded> {
+	if let Some(decoded) = carried {
+		classes.follow(&decoded.entries)?;
+		return Ok(decoded);
+	}
+	decode_packet_entities_cached(schema, classes, payload, scratch)
+}
+
+pub(crate) fn decode_packet_entities_cached(
+	schema: &Schema,
+	classes: &mut EntityClasses,
+	payload: &[u8],
+	scratch: &mut DecodeScratch,
+) -> Result<Decoded> {
+	let (decoded, has_pvs) = decode_packet_entities_with_pvs_cached(schema, classes, payload, scratch)?;
+	ensure!(!has_pvs, "svc_PacketEntities has legacy PVS visibility bits");
+	Ok(decoded)
 }
 
 pub fn decode_packet_entities(schema: &Schema, classes: &mut EntityClasses, payload: &[u8]) -> Result<Decoded> {

@@ -242,10 +242,15 @@ impl BitWriter {
 
 		self.buf.reserve(bytes.len() + 8);
 		let (chunks, tail) = bytes.as_chunks::<8>();
+		let h = self.held;
+		let rem = 64 - h;
+		let mut a = self.acc;
 		for chunk in chunks {
-			self.write_bits(u32::from_le_bytes(chunk[..4].try_into().unwrap()), 32);
-			self.write_bits(u32::from_le_bytes(chunk[4..].try_into().unwrap()), 32);
+			let word = u64::from_le_bytes(*chunk);
+			self.buf.extend_from_slice(&(a | (word << h)).to_le_bytes());
+			a = word >> rem;
 		}
+		self.acc = a;
 		for &b in tail {
 			self.write_bits(u32::from(b), 8);
 		}
@@ -254,6 +259,17 @@ impl BitWriter {
 	pub fn copy_bits(&mut self, src: &[u8], start: usize, n: usize) {
 		if self.held == 0 && start & 7 == 0 && n & 7 == 0 {
 			self.buf.extend_from_slice(&src[start / 8..(start + n) / 8]);
+			return;
+		}
+		if start & 7 == 0 && n >= 64 {
+			let full_bytes = n / 8;
+			self.write_bytes(&src[start / 8..start / 8 + full_bytes]);
+			let rem_bits = (n & 7) as u32;
+			if rem_bits > 0 {
+				let mut reader = BitReader::new(src);
+				reader.seek(start + full_bytes * 8);
+				self.write_bits(reader.peek_bits(rem_bits), rem_bits);
+			}
 			return;
 		}
 

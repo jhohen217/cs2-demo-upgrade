@@ -167,11 +167,18 @@ impl<'a> Port14130<'a> {
 		let frame_cmd = frame.cmd();
 		let is_full_packet = frame_cmd == cmd::FULL_PACKET;
 		let t_dec = Timer::start();
+		let mut carried = frame.entities.take();
 		let data = frame.data()?;
 		timings.add_decompress(t_dec);
 		let t_split = Timer::start();
 		let mut stream = netmsg::split(packet::stream(frame_cmd, data)?)?;
 		timings.add_packet_split(t_split);
+		let carry = frame_cmd == cmd::PACKET
+			&& stream
+				.messages
+				.iter()
+				.filter(|m| m.msg_type == msg::SVC_PACKET_ENTITIES)
+				.count() == 1;
 		let mut changed = false;
 
 		for message in &mut stream.messages {
@@ -189,7 +196,9 @@ impl<'a> Port14130<'a> {
 					changed = true;
 				}
 				msg::SVC_PACKET_ENTITIES => {
-					if let Some(patched) = self.port_entity_message(message, is_full_packet, timings)? {
+					if let Some(patched) =
+						self.port_entity_message(message, is_full_packet, carry.then_some(&mut carried), timings)?
+					{
 						message.payload = patched.into();
 						changed = true;
 					}
@@ -198,20 +207,23 @@ impl<'a> Port14130<'a> {
 			}
 		}
 
-		if changed {
+		let result = if changed {
 			let t_join = Timer::start();
 			let out = packet::with_stream(frame_cmd, data, &netmsg::join(&stream))?;
 			timings.add_packet_join(t_join);
-			Ok(Some(out))
+			Some(out)
 		} else {
-			Ok(None)
-		}
+			None
+		};
+		frame.entities = carried;
+		Ok(result)
 	}
 
 	fn port_entity_message(
 		&mut self,
 		message: &NetMessage,
 		is_full_packet: bool,
+		mut carry: Option<&mut Option<codec::Decoded>>,
 		timings: &mut StageTimings,
 	) -> Result<Option<Vec<u8>>> {
 		// Checkpoints decode against live entity classes without mutating them.
@@ -221,7 +233,13 @@ impl<'a> Port14130<'a> {
 			std::mem::take(&mut self.live_classes)
 		};
 		let t_edec = Timer::start();
-		let mut decoded = field_ops::decode_packet_entities(self.schema, &mut state, &message.payload)?;
+		let mut decoded = field_ops::take_or_decode_entities(
+			carry.as_deref_mut().and_then(Option::take),
+			self.schema,
+			&mut state,
+			&message.payload,
+			&mut codec::DecodeScratch::default(),
+		)?;
 		timings.add_entity_decode(t_edec);
 
 		let t_map = Timer::start();
@@ -266,6 +284,12 @@ impl<'a> Port14130<'a> {
 			self.live_classes = state;
 		}
 		timings.add_schema_map(t_map);
+		if let Some(slot) = carry
+			&& pb::get_bytes(&message.payload, codec::entity::TAG_NON_TRANSMITTED_ENTITIES)?.is_some()
+		{
+			*slot = Some(decoded);
+			return Ok(None);
+		}
 		if !touched {
 			return Ok(None);
 		}

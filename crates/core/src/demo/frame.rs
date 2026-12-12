@@ -85,6 +85,26 @@ impl<'a> Frame<'a> {
 			.with_context(|| format!("frame {} at {}: snappy decompress", self.index, self.offset))
 	}
 
+	#[must_use]
+	pub fn decode_into<'b>(&'a self, decoder: &mut snap::raw::Decoder, buf: &'b mut Vec<u8>) -> Result<&'b [u8]>
+	where
+		'a: 'b,
+	{
+		if !self.compressed {
+			return Ok(self.payload);
+		}
+		let need = snap::raw::decompress_len(self.payload)
+			.with_context(|| format!("frame {} at {}: snappy decompress len", self.index, self.offset))?;
+		if buf.len() < need {
+			buf.resize(need, 0);
+		}
+		let n = decoder
+			.decompress(self.payload, &mut buf[..need])
+			.with_context(|| format!("frame {} at {}: snappy decompress", self.index, self.offset))?;
+		buf.truncate(n);
+		Ok(&buf[..n])
+	}
+
 	pub fn describe(&self) -> String {
 		format!("frame {} ({}) tick {}", self.index, self.name(), self.tick_i32())
 	}

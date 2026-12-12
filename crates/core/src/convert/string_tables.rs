@@ -261,7 +261,7 @@ pub(crate) fn rewrite_userinfo_value(value: &[u8]) -> Result<Option<Vec<u8>>> {
 }
 
 // Tracks active string tables and rewrites `instancebaseline`, `userinfo`, and reference tables.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct BaselineRewriter {
 	tables: Vec<TableFormat>,
 	removed_slots: BTreeSet<i32>,
@@ -720,24 +720,41 @@ fn sparse_update_uses_drops_from_linear_snapshot_only() -> Result<()> {
 	let snapshot = StringTableSnapshot {
 		tables: vec![SnapshotTable {
 			name: Some(INSTANCE_BASELINE_TABLE.to_owned()),
-			items: ["1", "2:1", "2:2", "3"].into_iter().map(|key| SnapshotItem {
-				key: Some(key.to_owned()), data: Some(vec![1]),
-			}).collect(),
+			items: ["1", "2:1", "2:2", "3"]
+				.into_iter()
+				.map(|key| SnapshotItem {
+					key: Some(key.to_owned()),
+					data: Some(vec![1]),
+				})
+				.collect(),
 			..Default::default()
 		}],
-	}.encode();
+	}
+	.encode();
 	let mut linear = BaselineRewriter::default();
 	let compacted = rewrite_snapshot(&snapshot, Some(&mut linear), false, &[], |key, val| {
 		Ok(if key.starts_with(b"2:") {
 			BaselineDecision::Drop
 		} else {
-			BaselineDecision::Replace { key: key.to_vec(), data: val.to_vec() }
+			BaselineDecision::Replace {
+				key: key.to_vec(),
+				data: val.to_vec(),
+			}
 		})
 	})?;
 	assert_eq!(linear.compacted_index(3), 1);
 	assert_eq!(linear.baseline_keys[&3], b"3");
-	assert_eq!(StringTableSnapshot::decode(&compacted)?.tables[0].items[1].key.as_deref(), Some("3"));
-	rewrite_snapshot(&snapshot, None, false, &[], |_, _| Ok(BaselineDecision::Drop))?;
+	assert_eq!(
+		StringTableSnapshot::decode(&compacted)?.tables[0].items[1]
+			.key
+			.as_deref(),
+		Some("3")
+	);
+	let mut seek = linear.clone();
+	rewrite_snapshot(&snapshot, Some(&mut seek), false, &[], |_, _| {
+		Ok(BaselineDecision::Drop)
+	})?;
+	assert_eq!(seek.removed_slots.len(), 4);
 	assert_eq!(linear.compacted_index(3), 1);
 	Ok(())
 }

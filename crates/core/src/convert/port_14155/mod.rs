@@ -28,7 +28,7 @@ mod window;
 use crate::convert::schema_map::{PAWN_CLASS_NAME, SchemaRules};
 
 #[cfg(feature = "pack-assets")]
-pub use check::check_output;
+pub use check::{check_layout, check_output, check_stream};
 #[cfg(feature = "pack-assets")]
 pub use port::Report;
 #[cfg(feature = "pack-assets")]

@@ -26,6 +26,17 @@ impl Report {
 			self.errors.push(msg);
 		}
 	}
+
+	fn merge(&mut self, found: Report) {
+		self.packets += found.packets;
+		self.messages += found.messages;
+		self.header_protocol = found.header_protocol.or(self.header_protocol);
+		self.server_info_protocol = found.server_info_protocol.or(self.server_info_protocol);
+		self.warnings.extend(found.warnings);
+		for err in found.errors {
+			self.error(err);
+		}
+	}
 }
 
 #[derive(Clone, Copy)]
@@ -259,22 +270,11 @@ impl Checker {
 		Self { report }
 	}
 
-	fn frame_error(&mut self, frame: &Frame<'_>, err: &anyhow::Error) {
-		self.report.error(format!("{}: {err:#}", frame.describe()));
-	}
-
 	fn add(&mut self, found: Report) {
-		self.report.packets += found.packets;
-		self.report.messages += found.messages;
-		self.report.header_protocol = found.header_protocol.or(self.report.header_protocol);
-		self.report.server_info_protocol = found.server_info_protocol.or(self.report.server_info_protocol);
-		self.report.warnings.extend(found.warnings);
-		for err in found.errors {
-			self.report.error(err);
-		}
+		self.report.merge(found);
 	}
 
-	fn finish(mut self) -> Report {
+	fn finish(mut self, map_pair: Option<(i32, i32)>) -> Report {
 		if self.report.header_protocol.is_none() {
 			self.report.error("no DEM_FileHeader".into());
 		}
@@ -283,6 +283,7 @@ impl Checker {
 		}
 		if let (Some(header), Some(server_info)) = (self.report.header_protocol, self.report.server_info_protocol)
 			&& header != server_info
+			&& map_pair != Some((header, server_info))
 		{
 			self.report.error(format!(
 				"header patch_version {header} != ServerInfo protocol {server_info}"
@@ -292,19 +293,61 @@ impl Checker {
 	}
 }
 
-pub fn run(demo: &Demo<'_>) -> Report {
-	let mut checker = Checker::new(demo);
-	for frame in &demo.frames {
-		let data = match frame.data() {
+fn verify_slice(frames: &[Frame<'_>]) -> Report {
+	let mut report = Report::default();
+	let mut dec = snap::raw::Decoder::new();
+	let mut buf = Vec::new();
+	for frame in frames {
+		let data = match frame.decode_into(&mut dec, &mut buf) {
 			Ok(d) => d,
 			Err(err) => {
-				checker.frame_error(frame, &err);
+				report.error(format!("{}: {err:#}", frame.describe()));
 				continue;
 			}
 		};
 		let stream =
-			packet::carries_messages(frame.cmd).then(|| packet::stream(frame.cmd, &data).and_then(netmsg::split));
-		checker.add(inspect(frame, &data, stream.as_ref().map(Result::as_ref)));
+			packet::carries_messages(frame.cmd).then(|| packet::stream(frame.cmd, data).and_then(netmsg::split));
+		report.merge(inspect(frame, data, stream.as_ref().map(Result::as_ref)));
 	}
-	checker.finish()
+	report
+}
+
+pub fn run(demo: &Demo<'_>) -> Report {
+	run_checked(demo, None)
+}
+
+/// The caller must validate this exact pair against the map compatibility table.
+/// All other structural and packet checks remain mandatory.
+pub fn run_for_map_copy(demo: &Demo<'_>, patch: i32, protocol: i32) -> Report {
+	run_checked(demo, Some((patch, protocol)))
+}
+
+fn run_checked(demo: &Demo<'_>, map_pair: Option<(i32, i32)>) -> Report {
+	let mut checker = Checker::new(demo);
+	#[cfg(not(target_arch = "wasm32"))]
+	{
+		let workers = std::thread::available_parallelism()
+			.map_or(1, std::num::NonZeroUsize::get)
+			.min(8);
+		if workers > 1 && demo.frames.len() >= 256 {
+			let chunk_size = demo.frames.len().div_ceil(workers);
+			let reports = std::thread::scope(|scope| {
+				let handles: Vec<_> = demo
+					.frames
+					.chunks(chunk_size)
+					.map(|chunk| scope.spawn(move || verify_slice(chunk)))
+					.collect();
+				handles
+					.into_iter()
+					.map(|h| h.join().expect("verify worker panicked"))
+					.collect::<Vec<_>>()
+			});
+			for rep in reports {
+				checker.add(rep);
+			}
+			return checker.finish(map_pair);
+		}
+	}
+	checker.add(verify_slice(&demo.frames));
+	checker.finish(map_pair)
 }

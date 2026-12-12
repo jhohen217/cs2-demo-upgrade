@@ -36,6 +36,9 @@ pub(crate) struct StreamFrame<'a> {
 	pub(crate) source: &'a Frame<'a>,
 	data: Option<Vec<u8>>,
 	modified: bool,
+	// A single ordinary entity message can stay decoded until the final encoder.
+	// Intermediate protobuf payloads retain their original entity bytes.
+	pub(crate) entities: Option<crate::codec::Decoded>,
 }
 
 impl<'a> StreamFrame<'a> {
@@ -44,6 +47,7 @@ impl<'a> StreamFrame<'a> {
 			source,
 			data: None,
 			modified: false,
+			entities: None,
 		}
 	}
 

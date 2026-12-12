@@ -500,10 +500,12 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 		let mut live_source = std::mem::take(&mut self.port.source_classes);
 		let before_classes = self.port.has_dropped_classes.then(|| live_source.clone());
 		let t_edec = Timer::start();
-		let decoded = field_ops::decode_packet_entities(
+		let decoded = field_ops::take_or_decode_entities(
+			sf.entities.take(),
 			self.port.source_schema,
 			&mut live_source,
 			&stream.messages[entity_idx].payload,
+			&mut self.port.decode_scratch,
 		)?;
 		timings.add_entity_decode(t_edec);
 
