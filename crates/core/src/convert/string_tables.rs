@@ -559,6 +559,7 @@ impl StringTableSnapshot {
 
 pub(crate) fn rewrite_snapshot(
 	bytes: &[u8],
+	mut linear: Option<&mut BaselineRewriter>,
 	rewrite_userinfo: bool,
 	reference_tables: &[&ReferenceTable],
 	mut transform: impl FnMut(&[u8], &[u8]) -> Result<BaselineDecision>,
@@ -574,10 +575,26 @@ pub(crate) fn rewrite_snapshot(
 		.iter_mut()
 		.filter(|t| t.name.as_deref() == Some(INSTANCE_BASELINE_TABLE))
 	{
-		for mut item in std::mem::take(&mut table.items) {
+		// Compact clips can publish a complete DEM_StringTables snapshot, then
+		// send only sparse network updates. Rebuild the source slot map before
+		// filtering so skipped entries also count toward subsequent indices.
+		// A DEM_FullPacket is a separate seek path and must not reset this map.
+		if let Some(state) = linear.as_deref_mut() {
+			state.baseline_keys.clear();
+			state.removed_slots.clear();
+		}
+		for (slot, mut item) in std::mem::take(&mut table.items).into_iter().enumerate() {
 			let key = item.key.as_deref().unwrap_or("");
 			let data = item.data.as_deref().unwrap_or(&[]);
-			match transform(key.as_bytes(), data)? {
+			let decision = transform(key.as_bytes(), data)?;
+			if let Some(state) = linear.as_deref_mut() {
+				let index = i32::try_from(slot)?;
+				state.baseline_keys.insert(index, key.as_bytes().to_vec());
+				if matches!(decision, BaselineDecision::Drop) {
+					state.removed_slots.insert(index);
+				}
+			}
+			match decision {
 				BaselineDecision::Drop => {}
 				BaselineDecision::Replace {
 					key: new_key,
@@ -696,4 +713,31 @@ impl SeekTable {
 		}
 		Ok(())
 	}
+}
+
+#[test]
+fn sparse_update_uses_drops_from_linear_snapshot_only() -> Result<()> {
+	let snapshot = StringTableSnapshot {
+		tables: vec![SnapshotTable {
+			name: Some(INSTANCE_BASELINE_TABLE.to_owned()),
+			items: ["1", "2:1", "2:2", "3"].into_iter().map(|key| SnapshotItem {
+				key: Some(key.to_owned()), data: Some(vec![1]),
+			}).collect(),
+			..Default::default()
+		}],
+	}.encode();
+	let mut linear = BaselineRewriter::default();
+	let compacted = rewrite_snapshot(&snapshot, Some(&mut linear), false, &[], |key, val| {
+		Ok(if key.starts_with(b"2:") {
+			BaselineDecision::Drop
+		} else {
+			BaselineDecision::Replace { key: key.to_vec(), data: val.to_vec() }
+		})
+	})?;
+	assert_eq!(linear.compacted_index(3), 1);
+	assert_eq!(linear.baseline_keys[&3], b"3");
+	assert_eq!(StringTableSnapshot::decode(&compacted)?.tables[0].items[1].key.as_deref(), Some("3"));
+	rewrite_snapshot(&snapshot, None, false, &[], |_, _| Ok(BaselineDecision::Drop))?;
+	assert_eq!(linear.compacted_index(3), 1);
+	Ok(())
 }

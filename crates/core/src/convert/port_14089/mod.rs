@@ -238,8 +238,13 @@ impl<'a> Port14089<'a> {
 		})
 	}
 
-	fn rewrite_snapshot(&mut self, bytes: &[u8]) -> Result<Vec<u8>> {
-		string_tables::rewrite_snapshot(bytes, false, &[], |k, v| self.convert_baseline_entry(k, v, false))
+	fn rewrite_snapshot(&mut self, bytes: &[u8], linear: bool) -> Result<Vec<u8>> {
+		let mut baselines = std::mem::take(&mut self.baselines);
+		let result = string_tables::rewrite_snapshot(bytes, linear.then_some(&mut baselines), false, &[], |k, v| {
+			self.convert_baseline_entry(k, v, false)
+		});
+		self.baselines = baselines;
+		result
 	}
 
 	fn port_packet_frame(&mut self, frame: &mut StreamFrame<'_>, timings: &mut StageTimings) -> Result<Vec<u8>> {
@@ -249,7 +254,7 @@ impl<'a> Port14089<'a> {
 		let mut data = frame.take_or_decompress()?;
 		timings.add_decompress(t_dec);
 		if is_full_packet && let Some(snapshot_bytes) = pb::get_bytes(&data, field::FULL_PACKET_STRING_TABLE)? {
-			let patched = self.rewrite_snapshot(snapshot_bytes)?;
+			let patched = self.rewrite_snapshot(snapshot_bytes, false)?;
 			data = pb::set_bytes(&data, field::FULL_PACKET_STRING_TABLE, &patched)?.0;
 		}
 
@@ -480,7 +485,7 @@ impl Stage for Port14089<'_> {
 				self.class_infos_replaced += 1;
 				Ok(StageAction::Replace(self.target.reference.class_info.clone()))
 			}
-			cmd::STRING_TABLES => Ok(StageAction::Replace(self.rewrite_snapshot(frame.data()?)?)),
+			cmd::STRING_TABLES => Ok(StageAction::Replace(self.rewrite_snapshot(frame.data()?, true)?)),
 			cmd::PACKET | cmd::SIGNON_PACKET | cmd::FULL_PACKET => {
 				Ok(StageAction::Replace(self.port_packet_frame(frame, timings)?))
 			}
