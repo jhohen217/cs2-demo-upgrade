@@ -288,12 +288,7 @@ impl<'a> Port14089<'a> {
 		};
 
 		// Keep the wire path for checkpoints, multiple messages and legacy delete tails.
-		let carry = frame_cmd == cmd::PACKET
-			&& stream
-				.messages
-				.iter()
-				.filter(|m| m.msg_type == msg::SVC_PACKET_ENTITIES)
-				.count() == 1;
+		let carry = StreamFrame::can_carry(frame_cmd, &stream);
 		let mut stream_changed = false;
 		for message in &mut stream.messages {
 			let replacement = match message.msg_type {
@@ -324,7 +319,9 @@ impl<'a> Port14089<'a> {
 		if !is_full_packet {
 			self.source_classes = live_source;
 		}
-		if stream_changed {
+		if frame.entities.is_some() {
+			frame.stream = Some(stream);
+		} else if stream_changed {
 			let t_join = Timer::start();
 			data = packet::with_stream(frame_cmd, &data, &netmsg::join(&stream))?;
 			timings.add_packet_join(t_join);

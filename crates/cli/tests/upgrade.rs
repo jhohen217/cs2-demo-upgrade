@@ -79,4 +79,31 @@ fn real_trim_upgrade_and_readback() {
 	for name in ["serial.dem", "parallel.dem", "modern.dem", "receipt/candidate.dem"] {
 		assert!(fs::read(dir.join(name)).unwrap() == bytes, "{name} differed");
 	}
+
+	// A bad input must not stop later jobs or leave a partial output.
+	fs::write(dir.join("bad.dem"), b"broken").unwrap();
+	for threads in ["1", "8"] {
+		for json in [false, true] {
+			let dest = format!("batch-{threads}-{json}");
+			let mut args = vec!["bad.dem", "raw.dem", "-o", &dest, "--threads", threads];
+			if json {
+				args.push("--json");
+			}
+			let result = run(dir, &args);
+			assert!(!result.status.success());
+			assert!(!dir.join(&dest).join("bad_upgraded.dem").exists());
+			assert!(fs::read(dir.join(&dest).join("raw_upgraded.dem")).unwrap() == bytes);
+			let stdout = String::from_utf8(result.stdout).unwrap();
+			if json {
+				let events: Vec<serde_json::Value> = stdout.lines()
+					.map(|line| serde_json::from_str(line).unwrap())
+					.collect();
+				for event in ["done", "error"] {
+					assert_eq!(events.iter().filter(|e| e["event"] == event).count(), 1);
+				}
+			} else {
+				assert!(stdout.contains("1 converted, 0 skipped, 1 failed"));
+			}
+		}
+	}
 }

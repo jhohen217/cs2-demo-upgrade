@@ -1,4 +1,4 @@
-"""Rotate the 1.2.4 and 2.x CLIs on the same local demos. Requires Python 3.11+."""
+"""Rotate two CLI builds on the same local demos. Requires Python 3.11+."""
 import argparse
 import hashlib
 import json
@@ -20,6 +20,7 @@ def main():
         parser.add_argument(name, type=Path)
     parser.add_argument("--round", type=int, required=True, help="First of three consecutive live rounds")
     parser.add_argument("--old-round", type=int, help="First round under the old ordinal numbering")
+    parser.add_argument("--same-target", action="store_true", help="Compare two 2.x builds and require identical demo bytes")
     parser.add_argument("--threads", type=int, default=16)
     parser.add_argument("--runs", type=int, default=3)
     args = parser.parse_args()
@@ -30,11 +31,13 @@ def main():
         parser.error("keep benchmark output outside the clip input directory")
     args.output.mkdir(parents=True)
     engines = {"old14155": args.baseline, "new": args.candidate, "old14201": args.baseline}
+    if args.same_target:
+        engines = {"base": args.baseline, "new": args.candidate}
     for name, exe in engines.items():
         print(name, digest(exe), flush=True)
     for case in ["full-verified", "batch-verified", "trim", "many", "combined", "full"]:
         convert = case.startswith(("full", "batch"))
-        names = list(engines) if convert else ["old14201", "new"]
+        names = list(engines) if convert or args.same_target else ["old14201", "new"]
         timings = {name: [] for name in names}
         reference = None
         for trial in range(args.runs if convert else args.runs + 2):
@@ -47,12 +50,12 @@ def main():
                     source = args.clips if batch else args.match
                     output = dest / ("clips" if batch else "full.dem")
                     cmd = [source, "-o", output, "--threads", str(args.threads), "--json", "--force"]
-                    if name != "new":
+                    if name.startswith("old"):
                         cmd.extend(["--target", name[3:]])
                     if case.endswith("-verified"):
                         cmd.append("--verify")
                 else:
-                    first = args.round if name == "new" else args.old_round or args.round
+                    first = args.round if args.same_target or name == "new" else args.old_round or args.round
                     cmd = ["trim", args.match, "--force"]
                     if case == "many":
                         rounds = ",".join(str(first + i) for i in range(3))
@@ -84,7 +87,16 @@ def main():
                 with (args.output / "data.jsonl").open("a", encoding="utf8") as stream:
                     print(json.dumps(row), file=stream)
                 print(case, name, trial, round(seconds, 4), flush=True)
-        if case in ("trim", "many"):
+        if args.same_target:
+            def outputs(name):
+                root = args.output / case / name
+                return {p.relative_to(root): digest(p) for p in root.rglob("*.dem")}
+
+            expected = count if case == "batch-verified" else 3 if case == "many" else 1
+            baseline = outputs("base")
+            if len(baseline) != expected or baseline != outputs("new"):
+                raise ValueError(f"Different or missing demo bytes for {case}")
+        elif case in ("trim", "many"):
             hashes = [[digest(p) for p in sorted((args.output / case / n).glob("*.dem"))] for n in names]
             if sorted(hashes[0]) != sorted(hashes[1]) or len(hashes[0]) != (3 if case == "many" else 1):
                 raise ValueError(f"Different raw trim bytes for {case}")

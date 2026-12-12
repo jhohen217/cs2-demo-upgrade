@@ -39,6 +39,8 @@ pub(crate) struct StreamFrame<'a> {
 	// A single ordinary entity message can stay decoded until the final encoder.
 	// Intermediate protobuf payloads retain their original entity bytes.
 	pub(crate) entities: Option<crate::codec::Decoded>,
+	// Keep message edits alongside the decoded entities until the final wire write.
+	pub(crate) stream: Option<demo::Stream>,
 }
 
 impl<'a> StreamFrame<'a> {
@@ -48,7 +50,20 @@ impl<'a> StreamFrame<'a> {
 			data: None,
 			modified: false,
 			entities: None,
+			stream: None,
 		}
+	}
+
+	pub(crate) fn packet_stream(cached: Option<demo::Stream>, cmd: u32, data: &[u8]) -> Result<demo::Stream> {
+		match cached {
+			Some(stream) => Ok(stream),
+			None => demo::netmsg::split(demo::packet::stream(cmd, data)?),
+		}
+	}
+
+	pub(crate) fn can_carry(cmd: u32, stream: &demo::Stream) -> bool {
+		cmd == demo::cmd::PACKET
+			&& stream.messages.iter().filter(|m| m.msg_type == demo::packet::msg::SVC_PACKET_ENTITIES).take(2).count() == 1
 	}
 
 	pub(crate) fn cmd(&self) -> u32 {
@@ -370,12 +385,12 @@ fn run_parallel<W: Write + Seek + Send>(
 	const CHANNEL_CAP: usize = 64;
 	const WRITER_QUEUE_CAP: usize = 8;
 	let total_frames = src.frames.len();
-	// Budget total threads (main + upstream stages + writer + pool workers) to stay within `threads`.
+	// Budget active threads. Stage callers wait while their Rayon pools run, staying within `threads`.
 	let upstream = usize::from(stage_14089.is_some()) + usize::from(stage_14130.is_some());
 	let pool_budget = threads.saturating_sub(2 + upstream);
 	let ag2_threads = (1 + pool_budget.div_ceil(2)).clamp(1, 6);
 	let encode_threads = (1 + pool_budget / 2).clamp(1, 4);
-	let ag2_pool = WorkerPool::new(ag2_threads);
+	let ag2_pool = WorkerPool::new(ag2_threads)?;
 	let target_14155 = port_14155::TargetBundle::get()?;
 
 	std::thread::scope(|scope| {
@@ -431,7 +446,7 @@ fn run_parallel<W: Write + Seek + Send>(
 		// Dedicated background writer + parallel encoder/compressor stage.
 		let (writer_tx, writer_rx) = sync_channel::<port_14155::WriterItem<'_>>(WRITER_QUEUE_CAP);
 		let handle_writer = scope.spawn(move || -> Result<port_14155::WriterTimings> {
-			let encode_pool = WorkerPool::new(encode_threads);
+			let encode_pool = WorkerPool::new(encode_threads)?;
 			let mut w_timings = port_14155::WriterTimings::default();
 			for item in writer_rx {
 				port_14155::run_writer_batch(item, writer, &encode_pool, target_14155, &mut w_timings)?;

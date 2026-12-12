@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = ["pack-assets"]
 # Embed data/*.json into the binary; off for tools that generate those files.
-pack-assets = ["dep:libm"]
+pack-assets = ["dep:libm", "dep:rayon"]
 # Per-step wall-clock timing breakdown (zero overhead when disabled).
 bench-timings = []
 
@@ -15,6 +15,9 @@ bench-timings = []
 anyhow.workspace = true
 snap.workspace = true
 libm = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = { version = "1.8", optional = true }
 
 [build-dependencies]
 anyhow.workspace = true

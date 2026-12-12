@@ -168,17 +168,13 @@ impl<'a> Port14130<'a> {
 		let is_full_packet = frame_cmd == cmd::FULL_PACKET;
 		let t_dec = Timer::start();
 		let mut carried = frame.entities.take();
+		let cached = frame.stream.take();
 		let data = frame.data()?;
 		timings.add_decompress(t_dec);
 		let t_split = Timer::start();
-		let mut stream = netmsg::split(packet::stream(frame_cmd, data)?)?;
+		let mut stream = StreamFrame::packet_stream(cached, frame_cmd, data)?;
 		timings.add_packet_split(t_split);
-		let carry = frame_cmd == cmd::PACKET
-			&& stream
-				.messages
-				.iter()
-				.filter(|m| m.msg_type == msg::SVC_PACKET_ENTITIES)
-				.count() == 1;
+		let carry = StreamFrame::can_carry(frame_cmd, &stream);
 		let mut changed = false;
 
 		for message in &mut stream.messages {
@@ -207,7 +203,10 @@ impl<'a> Port14130<'a> {
 			}
 		}
 
-		let result = if changed {
+		let result = if carried.is_some() {
+			frame.stream = Some(stream);
+			None
+		} else if changed {
 			let t_join = Timer::start();
 			let out = packet::with_stream(frame_cmd, data, &netmsg::join(&stream))?;
 			timings.add_packet_join(t_join);

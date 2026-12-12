@@ -632,105 +632,61 @@ fn print_batch_found(inputs: &[PathBuf], jobs: &[BatchJob], recursive: bool) {
 	}
 }
 
-fn run_batch_workers(batch_workers: usize, worker_loop: &(dyn Fn() + Send + Sync)) {
-	std::thread::scope(|scope| {
-		for _ in 0..batch_workers {
-			scope.spawn(worker_loop);
-		}
-	});
-}
-
-fn run_batch_json(jobs: &[BatchJob], options: ConvertOptions, batch_workers: usize) -> ExitCode {
-	if batch_workers == 1 {
-		let mut failed = false;
-		for job in jobs {
-			if convert_one_json(&job.input, &job.output, options).is_err() {
-				failed = true;
-			}
-		}
-		return if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS };
-	}
-
-	use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-	let next_idx = AtomicUsize::new(0);
-	let failed = AtomicBool::new(false);
-
-	run_batch_workers(batch_workers, &|| {
-		loop {
-			let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-			let Some(job) = jobs.get(idx) else {
-				break;
-			};
-			if convert_one_json(&job.input, &job.output, options).is_err() {
-				failed.store(true, Ordering::Relaxed);
-			}
-		}
-	});
-
-	if failed.load(Ordering::Relaxed) {
-		ExitCode::FAILURE
-	} else {
-		ExitCode::SUCCESS
-	}
-}
-
-fn run_batch_text(jobs: &[BatchJob], options: ConvertOptions, batch_workers: usize, verbose: bool) -> (usize, usize) {
-	let to_run = jobs.len();
-	println!("Converting {to_run} demo(s)...");
-	let _ = std::io::stdout().flush();
-
-	if batch_workers == 1 {
-		let mut succeeded = 0usize;
-		let mut failed = 0usize;
-		for (i, job) in jobs.iter().enumerate() {
-			println!("[{}/{}] {}", i + 1, to_run, job.input.display());
-			match convert_one_text(&job.input, &job.output, options, verbose, true) {
-				Ok(summary) => {
-					print!("{summary}");
-					succeeded += 1;
-				}
-				Err(err) => {
-					eprintln!("error: {}: {err:#}", job.input.display());
-					failed += 1;
-				}
-			}
-		}
-		return (succeeded, failed);
-	}
-
+fn convert_batch(jobs: &[BatchJob], options: ConvertOptions, workers: usize, cli: &Cli) -> usize {
 	use std::sync::atomic::{AtomicUsize, Ordering};
 
-	let next_idx = AtomicUsize::new(0);
-	let done_count = AtomicUsize::new(0);
-	let out_lock = Mutex::new(());
-	let ok_count = AtomicUsize::new(0);
-	let err_count = AtomicUsize::new(0);
+	let total = jobs.len();
+	let serial = workers == 1;
+	if !cli.json {
+		println!("Converting {total} demo(s)...");
+		let _ = std::io::stdout().flush();
+	}
 
-	run_batch_workers(batch_workers, &|| {
+	let next = AtomicUsize::new(0);
+	let failed = AtomicUsize::new(0);
+	let completed = Mutex::new(0usize);
+	let worker = || {
 		loop {
-			let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-			let Some(job) = jobs.get(idx) else {
-				break;
-			};
-			let res = convert_one_text(&job.input, &job.output, options, verbose, false);
-			let finished = done_count.fetch_add(1, Ordering::Relaxed) + 1;
-			let _guard = out_lock.lock().unwrap();
-			match res {
+			let index = next.fetch_add(1, Ordering::Relaxed);
+			let Some(job) = jobs.get(index) else { break };
+			if cli.json {
+				if convert_one_json(&job.input, &job.output, options).is_err() {
+					failed.fetch_add(1, Ordering::Relaxed);
+				}
+				continue;
+			}
+
+			let path = job.input.display();
+			if serial {
+				println!("[{}/{total}] {path}", index + 1);
+			}
+			let result = convert_one_text(&job.input, &job.output, options, cli.verbose, serial);
+			let mut done = completed.lock().unwrap();
+			*done += 1;
+			match result {
 				Ok(summary) => {
-					ok_count.fetch_add(1, Ordering::Relaxed);
-					println!("[{finished}/{to_run}] {}", job.input.display());
+					if !serial {
+						println!("[{done}/{total}] {path}");
+					}
 					print!("{summary}");
 				}
 				Err(err) => {
-					err_count.fetch_add(1, Ordering::Relaxed);
-					eprintln!("[{finished}/{to_run}] error: {}: {err:#}", job.input.display());
+					failed.fetch_add(1, Ordering::Relaxed);
+					if !serial {
+						eprint!("[{done}/{total}] ");
+					}
+					eprintln!("error: {path}: {err:#}");
 				}
 			}
 		}
+	};
+	std::thread::scope(|scope| {
+		for _ in 1..workers {
+			scope.spawn(worker);
+		}
+		worker();
 	});
-
-	(ok_count.load(Ordering::Relaxed), err_count.load(Ordering::Relaxed))
+	failed.into_inner()
 }
 
 fn run_batch(inputs: &[PathBuf], cli: &Cli) -> Result<ExitCode> {
@@ -786,12 +742,12 @@ fn run_batch(inputs: &[PathBuf], cli: &Cli) -> Result<ExitCode> {
 	let largest = std::fs::metadata(&jobs[0].input).map_or(u64::MAX, |m| m.len());
 	let (batch_workers, threads_per_job) = batch_layout(options.threads, jobs.len(), largest);
 	let options = options.with_threads(threads_per_job);
-	if cli.json {
-		return Ok(run_batch_json(&jobs, options, batch_workers));
-	}
-
 	let batch_start = Instant::now();
-	let (succeeded, failed) = run_batch_text(&jobs, options, batch_workers, cli.verbose);
+	let failed = convert_batch(&jobs, options, batch_workers, cli);
+	if cli.json {
+		return Ok(if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE });
+	}
+	let succeeded = jobs.len() - failed;
 	println!(
 		"Batch done in {:.2}s: {succeeded} converted, {skipped} skipped, {failed} failed",
 		batch_start.elapsed().as_secs_f64()

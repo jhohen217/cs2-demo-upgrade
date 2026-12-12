@@ -624,7 +624,7 @@ impl<'a> Port14155<'a> {
 		}
 
 		let t_split = Timer::start();
-		let mut stream = netmsg::split(packet::stream(frame_cmd, &data)?)?;
+		let mut stream = StreamFrame::packet_stream(frame.stream.take(), frame_cmd, &data)?;
 		timings.add_packet_split(t_split);
 		if !is_full_packet && let Some(tick_msg) = stream.messages.iter().find(|m| m.msg_type == msg::NET_TICK) {
 			self.server_tick = pb::get_varint(&tick_msg.payload, field::NET_TICK_TICK)?.unwrap_or(0) as u32;

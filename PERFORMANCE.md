@@ -1,5 +1,30 @@
 # VersionUpgrade 2.0 performance and replay checks
 
+## Post-2.0 stream reuse and writer cleanup
+
+This run compares the released v2.0.0 executable against the stream reuse changes on the same local Windows SSD. The Train source and the 24-clip batch match the earlier study. Times are medians in seconds across three alternating conversion trials and five alternating trim trials. Lower is faster. Compare builds within each row because storage and system load differ from earlier measurements.
+
+| Workload | v2.0.0 | Stream reuse | Elapsed time change |
+| --- | ---: | ---: | ---: |
+| Full match with verification | 6.9539 | 6.9923 | +0.6% |
+| 24 clips with verification | 2.2307 | 2.2085 | -1.0% |
+| One raw round | 0.4000 | 0.3907 | -2.3% |
+| Three separate raw rounds | 0.4369 | 0.4434 | +1.5% |
+| One round with conversion | 0.7186 | 0.7213 | +0.4% |
+| Full match with default checks | 7.1617 | 7.0651 | -1.3% |
+
+These changes have no clear wall-clock advantage. A separate four-pair repeat of verified full-match conversion measured 6.6920 s for v2.0.0 and 6.5885 s for stream reuse. A run overlapping unrelated parser activity was slower and excluded from these comparisons. The cleanup removes obsolete writer scans, reuses decoded packet streams and lets scoped animation jobs borrow entity fields. The output order remains deterministic.
+
+All six workloads had identical final SHA-256 demo hashes across builds. A separate check matched 33 clips, explicit tick and round ranges, and a historical map copy. One live round produced identical bytes with 1, 2, 4, 8 and 16 threads. These checks establish equivalence on these inputs. They do not establish playback for every recording.
+
+To reproduce with two 2.x builds, use a new output directory and the same live round number in both builds.
+
+~~~powershell
+python scripts/compare_releases.py old.exe new.exe train.dem holdout comparison --same-target --round 12 --runs 3 --threads 16
+~~~
+
+## Historical 1.2.4 comparison
+
 Measured on Windows with an Intel Core i9-9900K, 16 logical processors and warm local storage. Each value is median elapsed seconds from launching the CLI through its exit. Lower is faster. Conversion includes file I/O, JSON progress and, where enabled, each implementation’s built-in verification. The two targets use different verification routines and produce different protocols.
 
 | Workload | 1.2.4 at 14155 | 1.2.4 at 14201 | 2.0 at 14155 |

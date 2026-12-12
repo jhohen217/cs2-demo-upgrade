@@ -136,8 +136,20 @@ struct SteadyPacket<'a> {
 	entity_msg_idx: usize,
 	converted: Vec<Entry>,
 	tail: Bits,
-	pawn_fields: Vec<(i32, Vec<FieldValue>)>,
-	wpn_fields: Vec<(i32, Vec<FieldValue>)>,
+	// Out-of-PVS updates affect animation state even though they are omitted from the wire.
+	hidden_weapons: Vec<(i32, Vec<FieldValue>)>,
+	meta: TickMeta,
+}
+
+impl SteadyPacket<'_> {
+	fn update(&self, idx: i32) -> Option<&[FieldValue]> {
+		// Packet entities are in increasing index order.
+		let i = self.converted.binary_search_by_key(&idx, |e| e.index).ok()?;
+		match &self.converted[i].command {
+			Command::Update { fields, .. } => Some(fields),
+			_ => None,
+		}
+	}
 }
 
 pub(crate) enum PendingFrame<'a> {
@@ -149,8 +161,6 @@ struct PawnWindowJob {
 	pawn_idx: i32,
 	pawn: PawnState,
 	active_wpn: Option<(i32, WeaponState, WeaponPaths)>,
-	pawn_updates: Vec<Option<Vec<FieldValue>>>,
-	wpn_updates: Vec<Option<Vec<FieldValue>>>,
 }
 
 struct PawnTickResult {
@@ -271,7 +281,7 @@ fn check_steady_state(
 fn run_pawn_window(
 	mut job: PawnWindowJob,
 	target: &'static TargetBundle,
-	tick_meta: &[TickMeta],
+	packets: &[SteadyPacket<'_>],
 	pawn_paths: PawnPaths,
 ) -> Result<PawnWindowOutput> {
 	let schema = &target.schema;
@@ -279,19 +289,22 @@ fn run_pawn_window(
 	let syms = &target.ag2_syms;
 	let mut scratch = RecipeScratch::default();
 	let mut timings = StageTimings::default();
-	let mut ticks = Vec::with_capacity(tick_meta.len());
+	let mut ticks = Vec::with_capacity(packets.len());
 
-	for (k, &meta) in tick_meta.iter().enumerate() {
+	for pkt in packets {
+		let meta = pkt.meta;
 		if let Some((_, ref mut wpn, _)) = job.active_wpn {
 			wpn.advance_timers(meta.dt, syms);
 		}
 		job.pawn.advance_timers(meta.dt, syms);
 
-		if let Some(ref p_fields) = job.pawn_updates[k] {
+		if let Some(p_fields) = pkt.update(job.pawn_idx) {
 			job.pawn.decode_fields(schema, &pawn_paths, p_fields, false)?;
 		}
-		if let Some((_, ref mut wpn, ref wp)) = job.active_wpn
-			&& let Some(ref w_fields) = job.wpn_updates[k]
+		if let Some((idx, ref mut wpn, ref wp)) = job.active_wpn
+			&& let Some(w_fields) = pkt.update(idx).or_else(|| {
+				pkt.hidden_weapons.iter().find(|(id, _)| *id == idx).map(|(_, fields)| fields.as_slice())
+			})
 		{
 			wpn.decode_fields(schema, wp, w_fields, false, syms)?;
 		}
@@ -380,7 +393,6 @@ pub(crate) struct Windowed14155<'a, 'src> {
 	port: Port14155<'a>,
 	pending_order: Vec<PendingFrame<'src>>,
 	steady_packets: Vec<SteadyPacket<'src>>,
-	tick_meta: Vec<TickMeta>,
 }
 
 impl<'a, 'src> Windowed14155<'a, 'src> {
@@ -389,7 +401,6 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 			port,
 			pending_order: Vec::with_capacity(WINDOW_TICKS * 2),
 			steady_packets: Vec::with_capacity(WINDOW_TICKS),
-			tick_meta: Vec::with_capacity(WINDOW_TICKS),
 		}
 	}
 
@@ -447,7 +458,7 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 		timings.add_decompress(t_dec);
 
 		let t_split = Timer::start();
-		let stream = netmsg::split(packet::stream(frame_cmd, &data)?)?;
+		let stream = StreamFrame::packet_stream(sf.stream.take(), frame_cmd, &data)?;
 		timings.add_packet_split(t_split);
 
 		// Check for control, string-table, manifest, or multi-entity messages.
@@ -479,6 +490,7 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 		let Some(entity_idx) = entity_msg_idx.filter(|_| !is_control_barrier) else {
 			timings.add_total(t_stage);
 			sf.restore_data(data);
+			sf.stream = Some(stream);
 			self.flush(pool, writer_tx, timings)?;
 			return self.run_sequential(sf, writer_tx, timings);
 		};
@@ -637,8 +649,7 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 			}
 		}
 
-		let mut pawn_fields = Vec::new();
-		let mut wpn_fields = Vec::new();
+		let mut hidden_weapons = Vec::new();
 		for entry in &mut converted {
 			let idx = entry.index;
 			if let Command::Update { fields, .. } = &mut entry.command {
@@ -646,22 +657,20 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 					continue;
 				};
 				if class_id == pawn_class {
-					if let Some(pawn) = tracker.pawns.get_mut(&idx) {
-						if pawn.life_state == 0 && !self.port.output_classes.is_out_of_pvs(idx) {
-							pawn_fields.push((idx, fields.clone()));
-						} else {
-							pawn.decode_fields(schema, &pawn_paths, fields, false)?;
-						}
+					if let Some(pawn) = tracker.pawns.get_mut(&idx)
+						&& (pawn.life_state != 0 || self.port.output_classes.is_out_of_pvs(idx))
+					{
+						pawn.decode_fields(schema, &pawn_paths, fields, false)?;
 					}
 				} else if let Some(wp) = weapon_paths_for(&mut tracker.weapon_paths, schema, named, class_id)? {
 					fields.retain(|f| {
 						f.path != wp.h_sequence && f.path != wp.seq_start_time && Some(f.path) != wp.anim_time
 					});
 					if let Some(wpn) = tracker.weapons.get_mut(&idx) {
-						if parallel_weapons.contains(&idx) {
-							wpn_fields.push((idx, fields.clone()));
-						} else {
+						if !parallel_weapons.contains(&idx) {
 							wpn.decode_fields(schema, wp, fields, false, syms)?;
+						} else if self.port.output_classes.is_out_of_pvs(idx) {
+							hidden_weapons.push((idx, std::mem::take(fields)));
 						}
 					}
 				}
@@ -697,13 +706,8 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 			entity_msg_idx: entity_idx,
 			converted,
 			tail: decoded.tail,
-			pawn_fields,
-			wpn_fields,
-		});
-		self.tick_meta.push(TickMeta {
-			server_tick: next_tick,
-			dt,
-			cam_ticks,
+			hidden_weapons,
+			meta: TickMeta { server_tick: next_tick, dt, cam_ticks },
 		});
 		self.pending_order.push(PendingFrame::Steady(pkt_slot));
 		timings.add_total(t_stage);
@@ -772,37 +776,15 @@ impl<'a, 'src> Windowed14155<'a, 'src> {
 					.cloned()?;
 				Some((wi, wpn, wp))
 			});
-			let active_wpn_idx = active_wpn.as_ref().map(|(wi, _, _)| *wi);
-
-			let mut pawn_updates = Vec::with_capacity(num_ticks);
-			let mut wpn_updates = Vec::with_capacity(num_ticks);
-			for pkt in &mut self.steady_packets {
-				let p_upd = pkt
-					.pawn_fields
-					.iter_mut()
-					.find(|(id, _)| *id == pawn_idx)
-					.map(|(_, f)| std::mem::take(f));
-				pawn_updates.push(p_upd);
-				let w_upd = active_wpn_idx.and_then(|wi| {
-					pkt.wpn_fields
-						.iter_mut()
-						.find(|(id, _)| *id == wi)
-						.map(|(_, f)| std::mem::take(f))
-				});
-				wpn_updates.push(w_upd);
-			}
-
 			jobs.push(PawnWindowJob {
 				pawn_idx,
 				pawn,
 				active_wpn,
-				pawn_updates,
-				wpn_updates,
 			});
 		}
 
-		let tick_meta = std::sync::Arc::new(std::mem::take(&mut self.tick_meta));
-		let pawn_results = pool.map(jobs, move |job| run_pawn_window(job, target, &tick_meta, pawn_paths));
+		let packets = &self.steady_packets;
+		let pawn_results = pool.map(jobs, |job| run_pawn_window(job, target, packets, pawn_paths));
 
 		let mut outputs = Vec::with_capacity(pawn_results.len());
 		for res in pawn_results {

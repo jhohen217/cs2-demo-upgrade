@@ -665,6 +665,11 @@ impl PawnRecipeSlots {
 
 	fn alloc_slot(&mut self, topo_bytes: &[u8]) -> (u8, bool) {
 		self.use_seq += 1;
+		let active = usize::from(self.sent_active_slot);
+		if self.slots.get(active).is_some_and(|s| s == topo_bytes) {
+			self.last_used[active] = self.use_seq;
+			return (self.sent_active_slot, false);
+		}
 		if let Some(idx) = self.slots.iter().position(|s| s.as_slice() == topo_bytes) {
 			self.last_used[idx] = self.use_seq;
 			return (idx as u8, false);
@@ -675,7 +680,6 @@ impl PawnRecipeSlots {
 			self.last_used[idx] = self.use_seq;
 			return (idx as u8, true);
 		}
-		let active = usize::from(self.sent_active_slot);
 		let idx = (0..MAX_RECIPE_SLOTS)
 			.filter(|&i| i != active)
 			.min_by_key(|&i| self.last_used[i])

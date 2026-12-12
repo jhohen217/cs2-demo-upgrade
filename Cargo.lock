@@ -274,6 +274,7 @@ dependencies = [
  "anyhow",
  "base64",
  "libm",
+ "rayon",
  "serde",
  "serde_json",
  "snap",
