@@ -35,6 +35,10 @@ Round numbers follow the live match after restarts. Earlier labels may include a
 - VersionUpgrade repair-inspects earlier-14201.dem -o repaired.dem recovers inspection starts from retained input history before map rewriting. Missing inputs and exact original poses cannot be inferred reliably. Conversion and trimming order can affect reconstructed poses.
 - The 14201 conversion target and external profile overrides are retired. DemoWriter consumers discover VersionUpgrade beside their executable or via an absolute S2DVR_VERSION_UPGRADE path. Plain trimming needs no helper.
 
+## Performance
+
+See [release timings and replay validation](PERFORMANCE.md) for the full match, compact batch, raw trims and combined mode.
+
 ## Regression checks
 
 ~~~powershell
