@@ -139,8 +139,15 @@ impl ConvertOptions {
 	}
 }
 
-fn batch_worker_count(threads: usize, jobs: usize) -> usize {
-	(threads / 4).clamp(1, jobs.clamp(1, 4))
+// Short clips spend more time synchronizing the per-frame stages than they
+// recover from parallel encoding. Give each active clip one worker instead.
+// Keep the smaller file pool for long or mixed batches to bound peak memory.
+fn batch_layout(threads: usize, jobs: usize, largest_bytes: u64) -> (usize, usize) {
+	if jobs >= 8 && largest_bytes <= 16 * 1024 * 1024 {
+		return (threads.min(jobs).min(16), 1);
+	}
+	let files = (threads / 4).clamp(1, jobs.clamp(1, 4));
+	(files, (threads / files).max(1))
 }
 
 #[derive(Subcommand)]
@@ -646,7 +653,6 @@ fn run_batch_json(jobs: &[BatchJob], options: ConvertOptions, batch_workers: usi
 
 	use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-	let options = options.with_threads((options.threads / batch_workers).max(1));
 	let next_idx = AtomicUsize::new(0);
 	let failed = AtomicBool::new(false);
 
@@ -695,7 +701,6 @@ fn run_batch_text(jobs: &[BatchJob], options: ConvertOptions, batch_workers: usi
 
 	use std::sync::atomic::{AtomicUsize, Ordering};
 
-	let options = options.with_threads((options.threads / batch_workers).max(1));
 	let next_idx = AtomicUsize::new(0);
 	let done_count = AtomicUsize::new(0);
 	let out_lock = Mutex::new(());
@@ -774,11 +779,13 @@ fn run_batch(inputs: &[PathBuf], cli: &Cli) -> Result<ExitCode> {
 	}
 
 	let options = ConvertOptions::from_cli(cli);
-	let batch_workers = batch_worker_count(options.threads, jobs.len());
-	if batch_workers > 1 {
-		// Starting large demos first reduces the long tail of a mixed batch.
-		jobs.sort_by_cached_key(|job| std::cmp::Reverse(std::fs::metadata(&job.input).map_or(0, |m| m.len())));
+	// Start larger inputs first so the longest job does not delay the end of a batch.
+	if options.threads > 1 {
+		jobs.sort_by_cached_key(|job| std::cmp::Reverse(std::fs::metadata(&job.input).map_or(u64::MAX, |m| m.len())));
 	}
+	let largest = std::fs::metadata(&jobs[0].input).map_or(u64::MAX, |m| m.len());
+	let (batch_workers, threads_per_job) = batch_layout(options.threads, jobs.len(), largest);
+	let options = options.with_threads(threads_per_job);
 	if cli.json {
 		return Ok(run_batch_json(&jobs, options, batch_workers));
 	}
@@ -937,9 +944,11 @@ mod tests {
 
 	#[test]
 	fn batch_workers_are_bounded() {
-		assert_eq!(batch_worker_count(16, 1), 1);
-		assert_eq!(batch_worker_count(16, 100), 4);
-		assert_eq!(batch_worker_count(1, 100), 1);
+		assert_eq!(batch_layout(16, 1, 2048), (1, 16));
+		assert_eq!(batch_layout(16, 100, u64::MAX), (4, 4));
+		assert_eq!(batch_layout(16, 24, 12 << 20), (16, 1));
+		assert_eq!(batch_layout(32, 8, 16 << 20), (8, 1));
+		assert_eq!(batch_layout(1, 100, 1024), (1, 1));
 	}
 }
 
