@@ -1,3 +1,7 @@
+#[cfg(windows)]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod io_ops;
 mod json_out;
 
