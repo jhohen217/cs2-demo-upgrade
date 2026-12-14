@@ -1,10 +1,12 @@
-# VersionUpgrade 2.0 · Fork changes
+# VersionUpgrade 2.0 (archived)
 
-This contribution fork adds native trimming, parallel clip conversion and replay repairs to [ChetdeJong’s v1.0.2](https://github.com/ChetdeJong/cs2-demo-upgrade/tree/0224e04c3e3631e232bcbe640263fa0b2f23a403). The conversion target remains **1.41.5.5**.
+**Development has moved to [S2DVR DemoTools](https://github.com/jhohen217/S2DVR-DemoTools).** Use the [current upgrader](https://github.com/jhohen217/S2DVR-DemoTools/tree/main/cs2-demo-upgrade) for new work and [download the latest Windows release](https://github.com/jhohen217/S2DVR-DemoTools/releases/latest).
 
-**[Maintained upgrader and latest features](https://github.com/jhohen217/S2DVR-DemoTools/tree/main/cs2-demo-upgrade)** · [Command guide](https://github.com/jhohen217/cs2-demo-upgrade/blob/master/USAGE.md) · [Performance tests](https://github.com/jhohen217/cs2-demo-upgrade/blob/master/PERFORMANCE.md)
+This repository preserves the native trimming, parallel clip conversion and replay repairs added to [upstream v1.0.2](https://github.com/ChetdeJong/cs2-demo-upgrade/tree/0224e04c3e3631e232bcbe640263fa0b2f23a403). The conversion target remains **1.41.5.5**.
 
-## Changes in this fork
+[Archived command guide](https://github.com/jhohen217/cs2-demo-upgrade/blob/master/USAGE.md) · [Performance tests](https://github.com/jhohen217/cs2-demo-upgrade/blob/master/PERFORMANCE.md)
+
+## Changes since upstream v1.0.2
 
 | Feature | What changed |
 | --- | --- |
@@ -21,12 +23,12 @@ This contribution fork adds native trimming, parallel clip conversion and replay
 
 ## Updates in S2DVR DemoTools
 
-The [maintained Windows release](https://github.com/jhohen217/S2DVR-DemoTools/releases/latest) adds direct conversion of gzip and Zstandard recordings, automatic historical map selection, model repair for existing conversions and embedded processing history. Its companion writer supports reversible edits and selective undo.
+DemoTools adds direct conversion of gzip and Zstandard recordings, automatic historical map selection, model repair for existing conversions and embedded processing history. Its companion writer supports reversible edits and selective undo.
 
-See the [verified speed comparison](https://github.com/jhohen217/S2DVR-DemoTools/blob/main/cs2-demo-upgrade/PERFORMANCE.md#verified-conversion-against-chetdejong-v102) for the DemoTools build. The browser build uses the upstream conversion core.
+See the [verified speed comparison](https://github.com/jhohen217/S2DVR-DemoTools/blob/main/cs2-demo-upgrade/PERFORMANCE.md#verified-conversion-speed-vs-upstream-v102) for the DemoTools build. The browser build uses the upstream conversion core.
 
 ## Credits and license
 
-Based on [ChetdeJong’s v1.0.2](https://github.com/ChetdeJong/cs2-demo-upgrade/tree/0224e04c3e3631e232bcbe640263fa0b2f23a403). See the [original conversion stages](https://github.com/ChetdeJong/cs2-demo-upgrade/blob/0224e04c3e3631e232bcbe640263fa0b2f23a403/README.md#conversion-stages) and [LaihoE’s demo format research](https://github.com/LaihoE/demoparser).
+Based on [upstream v1.0.2](https://github.com/ChetdeJong/cs2-demo-upgrade/tree/0224e04c3e3631e232bcbe640263fa0b2f23a403). See the [original conversion stages](https://github.com/ChetdeJong/cs2-demo-upgrade/blob/0224e04c3e3631e232bcbe640263fa0b2f23a403/README.md#conversion-stages) and [LaihoE’s demo format research](https://github.com/LaihoE/demoparser).
 
 Copyright © 2026 ChetdeJong. [GPL-3.0-or-later](LICENSE), without warranty. Valve retains ownership of its game data. This project is unofficial and has no affiliation with Valve.
